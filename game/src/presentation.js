@@ -146,6 +146,11 @@ export class QuarryHUD {
     this.el.title.classList.toggle('is-visible', visible);
   }
 
+  /** "Click to look" while the mouse is free during a run. */
+  setLookHint(visible) {
+    this.el.hint.classList.toggle('is-visible', visible);
+  }
+
   setPhotoMode(active) {
     this.el.photoTag.classList.toggle('is-visible', active);
     this.el.crosshair.classList.toggle('is-photo', active);

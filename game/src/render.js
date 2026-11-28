@@ -113,7 +113,7 @@ function applyBrineTint(material, brineUniform) {
         '#include <dithering_fragment>',
         `#include <dithering_fragment>
         float drowned = smoothstep(uBrineY + 0.35, uBrineY - 0.9, vQuarryY);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.012, 0.075, 0.10), drowned * 0.72);`,
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.03, 0.13, 0.17), drowned * 0.46);`,
       );
   };
   material.customProgramCacheKey = () => 'quarry-brine';
@@ -419,12 +419,13 @@ export class QuarryRenderer {
     // A solid translucent cube, never a wireframe: it has to read at thumbnail size.
     this.previewMesh = new THREE.Mesh(
       new THREE.BoxGeometry(1.0, 1.0, 1.0),
+      // Normal blending, not additive: over bright sand an additive ghost
+      // blows out to white and hides the tide behind it.
       new THREE.MeshBasicMaterial({
-        color: 0xbff4ff,
+        color: 0x8fe8ff,
         transparent: true,
-        opacity: 0.4,
+        opacity: 0.2,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
       }),
     );
     this.previewMesh.visible = false;
@@ -800,6 +801,25 @@ export class QuarryRenderer {
     }
     this.previewMesh.visible = true;
     this.previewMesh.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+  }
+
+  /**
+   * A vein's glow brightens as the player closes in. It never draws through
+   * rock — a glowing haze over the whole view would hide the tide, which is the
+   * one thing that must stay readable — so the HUD carries the bearing instead.
+   */
+  updateSuncoreProximity(position, radius) {
+    if (!this.suncoreGroup) return;
+    for (const sprite of this.suncoreGroup.children) {
+      const site = sprite.userData.site;
+      if (!site || site.collected) continue;
+      const dx = site.x + 0.5 - position.x;
+      const dy = site.y + 0.5 - position.y;
+      const dz = site.z + 0.5 - position.z;
+      const near = dx * dx + dy * dy + dz * dz < radius * radius;
+      sprite.material.opacity = near ? 0.95 : 0.4;
+      sprite.scale.setScalar(near ? 2.2 : 1.5);
+    }
   }
 
   highlightSuncore(site, collected) {

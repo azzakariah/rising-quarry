@@ -168,6 +168,23 @@ try {
   const solidsAfterPlace = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
   check('right click places a block', placed === true && solidsAfterPlace === solidsBeforePlace + 1, JSON.stringify(aim));
 
+  // Pillar-building: a block placed where you stand lifts you onto it.
+  const yBeforeLift = await evaluate('window.__quarry.controls.position.y');
+  const lifted = await evaluate(`(() => {
+    const q = window.__quarry;
+    q.controls.pitch = -Math.PI / 2 + 0.02;
+    const t = q.interaction.currentTarget();
+    if (!t.hit) return { ok: false, why: 'no target underfoot' };
+    const p = t.placement;
+    const r = q.interaction.place();
+    return { ok: r, y: q.controls.position.y, placement: p };
+  })()`);
+  check(
+    'placing under yourself lifts you a block (no shaft soft-lock)',
+    lifted.ok === true && lifted.y > yBeforeLift,
+    JSON.stringify(lifted),
+  );
+
   // Look around: yaw changes from a mouse move while locked.
   const yawBefore = await evaluate('window.__quarry.controls.yaw');
   await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 700, y: 360, button: 'none', buttons: 0 });

@@ -146,6 +146,38 @@ export class FirstPersonControls {
     return false;
   }
 
+  /**
+   * Walk up a single-block ledge instead of stopping dead on it. The island is
+   * made of one-block steps, so without this every shelf edge is a jump.
+   */
+  tryStepUp(dx, dz) {
+    if (!this.onGround) return false;
+    const x = this.position.x + dx;
+    const z = this.position.z + dz;
+    if (!this.collidesAt(x, this.position.y, z)) return false;
+    if (this.collidesAt(x, this.position.y + 1.02, z)) return false;
+    this.position.x = x;
+    this.position.y += 1.02;
+    this.position.z = z;
+    return true;
+  }
+
+  /** Can the player be pushed up onto a block placed where they stand? */
+  canLiftOntoBlock(x, y, z) {
+    const target = y + 1;
+    if (target <= this.position.y) return false;
+    return !this.collidesAt(this.position.x, target + 0.02, this.position.z);
+  }
+
+  /** Pillar-building: set a block under yourself and rise onto it. */
+  liftOntoBlock(x, y, z) {
+    if (!this.canLiftOntoBlock(x, y, z)) return false;
+    this.position.y = y + 1.02;
+    this.velocity.y = 0;
+    this.onGround = true;
+    return true;
+  }
+
   /** Whether the block the player stands in is occupied (for placement rules). */
   blocksPlayer(x, y, z) {
     const r = PLAYER.radius + 0.02;
@@ -166,12 +198,12 @@ export class FirstPersonControls {
       // X
       if (sx !== 0) {
         if (!this.collidesAt(this.position.x + sx, this.position.y, this.position.z)) this.position.x += sx;
-        else this.velocity.x = 0;
+        else if (!this.tryStepUp(sx, 0)) this.velocity.x = 0;
       }
       // Z
       if (sz !== 0) {
         if (!this.collidesAt(this.position.x, this.position.y, this.position.z + sz)) this.position.z += sz;
-        else this.velocity.z = 0;
+        else if (!this.tryStepUp(0, sz)) this.velocity.z = 0;
       }
       // Y
       if (sy !== 0) {

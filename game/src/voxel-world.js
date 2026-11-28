@@ -275,10 +275,10 @@ function seedSuncoreVeins(world, rng) {
       placed = true;
     }
   }
-  // The drowned vein: low in the amber sand, under the started waterline.
+  // The drowned vein: one block, low in the amber sand under the waterline, so
+  // digging it out means working a shaft that is already full of brine.
   const d = SUN.drownedVein;
   world.set(d.x, d.y, d.z, SUNCORE);
-  world.set(d.x, d.y + 1, d.z, SUNCORE);
   sites.push({ x: d.x, y: d.y, z: d.z, drowned: true, collected: false });
 
   // Keep the count exact: if the cliff pass dropped one, bury a spare.

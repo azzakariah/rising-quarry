@@ -56,8 +56,9 @@ export class SuncoreObjective {
     const site = this.siteFor(hit);
     if (!site) return false;
     site.collected = true;
-    // Remove the rest of the vein so one pocket cannot be farmed twice.
-    for (let dy = -2; dy <= 3; dy++) {
+    // Remove the rest of the vein so one pocket cannot be farmed twice, but
+    // leave the shaft walls and floor intact or the diver falls into a void.
+    for (let dy = -1; dy <= 1; dy++) {
       if (this.world.get(site.x, site.y + dy, site.z) === BLOCKS.SUNCORE) {
         this.world.set(site.x, site.y + dy, site.z, BLOCKS.AIR);
       }

@@ -41,9 +41,11 @@ html, body {
   position: fixed;
   inset: 0;
   pointer-events: none;
+  /* Murky enough to feel like a lungful of brine, thin enough to still read
+     the rock and the amber glow you dove for. */
   background:
-    radial-gradient(ellipse at 50% 55%, rgba(24, 150, 165, 0.16), rgba(2, 24, 34, 0.72) 72%),
-    linear-gradient(rgba(10, 70, 84, 0.42), rgba(4, 30, 42, 0.6));
+    radial-gradient(ellipse at 50% 55%, rgba(46, 180, 192, 0.06), rgba(4, 44, 58, 0.3) 76%),
+    linear-gradient(rgba(16, 104, 120, 0.18), rgba(6, 52, 66, 0.28));
   opacity: 0;
   transition: opacity 0.22s ease-out;
   z-index: 5;
@@ -307,11 +309,12 @@ html, body {
   transform: translateX(-50%);
   font-size: 11.5px;
   letter-spacing: 0.14em;
-  color: rgba(207, 233, 240, 0.5);
+  color: rgba(207, 233, 240, 0.62);
   white-space: nowrap;
   opacity: 0;
+  transition: opacity 0.25s ease;
 }
-.hint::before { content: ""; }
+.hint.is-visible { opacity: 1; }
 
 /* ---------------------------------------------------------------- title */
 

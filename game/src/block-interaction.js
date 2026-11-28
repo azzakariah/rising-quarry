@@ -89,10 +89,15 @@ export class BlockInteraction {
     if (!placement) return false;
     if (!world.inBounds(placement.x, placement.y, placement.z)) return false;
     if (world.isSolid(placement.x, placement.y, placement.z)) return false;
-    if (controls.blocksPlayer(placement.x, placement.y, placement.z)) return false;
+
+    // A block where the player already stands is still legal: they step up onto
+    // it. Without this, a shaft dug straight down is a place you can never leave.
+    const underfoot = controls.blocksPlayer(placement.x, placement.y, placement.z);
+    if (underfoot && !controls.canLiftOntoBlock(placement.x, placement.y, placement.z)) return false;
 
     this.cooldown = 0.13;
     world.set(placement.x, placement.y, placement.z, this.placeKind);
+    if (underfoot) controls.liftOntoBlock(placement.x, placement.y, placement.z);
     renderer.burstBlock(placement.x, placement.y, placement.z, 0xcfe8ff);
     audio.playPlaceCue();
     hud.notifyPlacement(BLOCK_STYLE[this.placeKind]?.name ?? 'stone');

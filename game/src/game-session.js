@@ -119,6 +119,7 @@ export class GameSession {
     this.hud.hideResult();
     this.hud.showTitle(false);
     this.hud.setVisible(true);
+    this.hud.setLookHint(false);
     this.hud.setScore(0, 0);
     this.controls.requestLock();
     this.updateHud(0);
@@ -129,6 +130,7 @@ export class GameSession {
     this.hud.setTide(this.tide.level, this.tide.peak);
     this.hud.setAltitude(this.controls.position.y);
     this.hud.setScore(this.objective.computeScore(this.elapsed), this.elapsed);
+    this.hud.setLookHint(!this.controls.locked && !this.controls.photoMode);
     this.hud.tick(dt);
 
     const dist = this.objective.distanceToBeacon(this.controls.position);
@@ -139,8 +141,24 @@ export class GameSession {
           : `BEACON ${dist.toFixed(0)}m`,
       );
     } else {
-      this.hud.setBeaconHint(`BEACON ${dist.toFixed(0)}m · ${SUN.count - this.objective.collected} SUNCORE LEFT`);
+      this.hud.setBeaconHint(
+        `BEACON ${dist.toFixed(0)}m · ${SUN.count - this.objective.collected} SUNCORE LEFT${this.veinBearingText()}`,
+      );
     }
+  }
+
+  /** A compass line to the nearest vein still in the ground, so digging has aim. */
+  veinBearingText() {
+    const nearest = this.objective.nearestRemaining(this.controls.position);
+    if (!nearest || nearest.distance > 26) return '';
+    const dx = nearest.site.x + 0.5 - this.controls.position.x;
+    const dz = nearest.site.z + 0.5 - this.controls.position.z;
+    const fx = -Math.sin(this.controls.yaw);
+    const fz = -Math.cos(this.controls.yaw);
+    const angle = Math.atan2(fx * dz - fz * dx, fx * dx + fz * dz);
+    const arrows = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
+    const index = ((Math.round((angle / (Math.PI * 2)) * 8) % 8) + 8) % 8;
+    return ` · VEIN ${nearest.distance.toFixed(0)}m ${arrows[index]}`;
   }
 
   updatePlaying(dt) {
@@ -162,6 +180,7 @@ export class GameSession {
 
     this.interaction.tick(dt);
     this.interaction.updatePreview();
+    this.renderer.updateSuncoreProximity(this.controls.position, SUN.senseRadius);
     this.renderer.rebuildDirtyChunks(this.world);
 
     if (breathState.drowned) {

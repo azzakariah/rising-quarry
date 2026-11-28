@@ -60,8 +60,11 @@ export const TIDE = {
 export const SUN = {
   count: 8,
   // The one vein that sits below the starting waterline: grabbing it is a dive.
-  // Low in the amber sand on the south shore, three blocks under the tide.
-  drownedVein: { x: 44, z: 79, y: 4 },
+  // Low in the amber sand on the south shore, four blocks under the tide, so the
+  // player is under the brine with a lungful of air before they can reach it.
+  drownedVein: { x: 44, z: 79, y: 3 },
+  // How close a buried vein must be before its glow bleeds through the rock.
+  senseRadius: 15,
   veinDepthMin: 3,
   veinDepthMax: 7,
   glowRadius: 9,
