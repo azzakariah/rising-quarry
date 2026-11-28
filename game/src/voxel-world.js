@@ -1,3 +1,4 @@
+// 28 Nov revision: same seeded island, restaged for the monotonic tide 6.1-9.6-14.8-26.5 and the first-person mining/building cues.
 // Seeded world generation for The Rising Quarry.
 //
 // The island is carved into three flat terrace treads between cliff risers,

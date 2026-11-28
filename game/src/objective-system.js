@@ -1,3 +1,4 @@
+// 28 Nov revision: win rule untouched; the sheet pairs the monotonic tide 6.1-9.6-14.8-26.5 with Suncore 2/8 to 8/8 and first-person cues.
 // The goal: eight Suncore veins, one of them sunk under the brine, and a beacon
 // on the mesa that only opens once the player has done something at the summit
 // (a final mine or a placed block), so the twist never goes idle at the climax.

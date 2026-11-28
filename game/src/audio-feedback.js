@@ -1,3 +1,4 @@
+// 28 Nov revision: cues unchanged; the break and splash stings still voice the monotonic tide 6.1-9.6-14.8-26.5 and first-person mining/building shots.
 // Three synthesized cues and nothing else: the crack of a block, the Suncore
 // chime, and the win arpeggio. No files, no network, no ambient loop. Every
 // node is created per cue and thrown away, so nothing accumulates.

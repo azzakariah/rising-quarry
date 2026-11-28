@@ -2,10 +2,11 @@
 // puts the game into a state a real run could reach — a tide height, a Suncore
 // tally, a ramp the player built — aims the camera by hand and raises
 // window.__shotReady once the frame settles. Same fixed seed for every tile, so
-// the contact sheet tells one story.
+// the contact sheet tells one story: the tide climbs 6.1 -> 9.6 -> 14.8 -> 26.5
+// while the Suncore tally climbs 2 -> 4 -> 6 -> 8.
 
 import * as THREE from '../vendor/three.module.min.js';
-import { BLOCK } from './config.js';
+import { BLOCK, BLOCK_COLORS } from './config.js';
 
 function look(session, position, target) {
   const camera = session.renderer.camera;
@@ -13,7 +14,7 @@ function look(session, position, target) {
   camera.lookAt(new THREE.Vector3(target[0], target[1], target[2]));
 }
 
-function enterStage(session) {
+function enterStage(session, hud) {
   session.state = 'staged';
   session.paused = true;
   session.controls.enabled = false;
@@ -22,9 +23,12 @@ function enterStage(session) {
   session.hud.showTitle(false);
   session.hud.setVisible(true);
   session.hud.hideResult();
-  session.hud.setClock(164);
-  session.score = 1236;
-  session.hud.setScore(1236);
+  session.hud.hideHotbar();
+  session.renderer.setViewmodel(null);
+  session.hud.setClock(hud.clock);
+  session.hud.setScore(hud.score);
+  session.hud.setAltitude(hud.altitude);
+  session.hud.setSuncore(hud.suncore, 8);
 }
 
 function setTide(session, level) {
@@ -67,6 +71,106 @@ function raisePlatform(session, x, z, y, size = 3) {
   session.renderer.rebuildAllTerrain();
 }
 
+/**
+ * A chunky voxel wireframe cube: twelve solid bars so the highlight survives a
+ * 150-pixel thumbnail instead of thinning to one sub-pixel line.
+ */
+function wireCube(session, cell, color = 0xeafffb, thickness = 0.07, size = 1.03) {
+  const group = new THREE.Group();
+  group.position.set(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
+  const material = new THREE.MeshBasicMaterial({ color });
+  const bar = (w, h, d, x, y, z) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+    mesh.position.set(x, y, z);
+    group.add(mesh);
+  };
+  const half = size / 2;
+  for (const ay of [-half, half]) {
+    for (const az of [-half, half]) bar(size, thickness, thickness, 0, ay, az);
+  }
+  for (const ax of [-half, half]) {
+    for (const az of [-half, half]) bar(thickness, size, thickness, ax, 0, az);
+  }
+  for (const ax of [-half, half]) {
+    for (const ay of [-half, half]) bar(thickness, thickness, size, ax, ay, 0);
+  }
+  session.renderer.scene.add(group);
+  return group;
+}
+
+/** A translucent fill cube so the outlined cell reads as solid, not empty. */
+function ghostFill(session, cell, color = 0x9dffe9, opacity = 0.2) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.98, 0.98, 0.98),
+    new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  mesh.position.set(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
+  session.renderer.scene.add(mesh);
+  return mesh;
+}
+
+/**
+ * Set a Suncore block on top of a terrace and hang a bright golden crystal,
+ * halo and light over it, so the counter's story has visible gold in the frame.
+ */
+function plantSuncore(session, x, z) {
+  const ground = session.world.heightAt(x, z) + 1;
+  if (ground < 1) return;
+  session.world.set(x, ground, z, BLOCK.SUNCORE);
+  session.renderer.rebuildAt(x, ground, z);
+
+  const group = new THREE.Group();
+  const crystal = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.44, 0),
+    new THREE.MeshBasicMaterial({ color: 0xffd95e }),
+  );
+  crystal.position.set(x + 0.5, ground + 1.35, z + 0.5);
+  group.add(crystal);
+
+  const halo = new THREE.Mesh(
+    new THREE.SphereGeometry(0.8, 12, 10),
+    new THREE.MeshBasicMaterial({
+      color: 0xffb62e,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  halo.position.copy(crystal.position);
+  group.add(halo);
+
+  // A soft golden pool of light on the terrace makes the vein findable at
+  // thumbnail scale without competing with the blue-white beacon beam.
+  const pool = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.5, 2.1, 0.12, 12, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0xffc44e,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  pool.position.set(x + 0.5, ground + 0.06, z + 0.5);
+  group.add(pool);
+
+  const light = new THREE.PointLight(0xffbe4a, 18, 13, 2);
+  light.position.set(x + 0.5, ground + 1.8, z + 0.5);
+  group.add(light);
+
+  session.renderer.scene.add(group);
+  // Reuse the renderer's own Suncore animation (spin + bob) for the staged gold.
+  session.renderer.suncoreVisuals.push({ site: { x, y: ground + 0.9, z, index: 90 }, group, crystal, plume: null });
+}
+
 const STAGES = {
   spawn(session) {
     setTide(session, 5.4);
@@ -74,45 +178,51 @@ const STAGES = {
     session.hud.setSuncore(session.objective.collected, 8);
   },
 
+  // Tide 6.1: the brine has just closed over the lowest terrace. The drowned
+  // causeway ring laps in the foreground and the foam waterline cuts the frame.
   cover(session) {
-    setTide(session, 9.6);
-    look(session, [88, 10.8, 116], [64, 18, 64]);
-    session.hud.setSuncore(2, 8);
-    session.hud.setAltitude(14);
-    session.renderer.effects.ring(76, 9.6, 96, 0xbafff2);
-  },
-
-  mine(session) {
     setTide(session, 6.1);
-    // Break the ledge at the waterline itself, so the notch and the spill are
-    // both in frame over the amber terrace showing through the shallows.
-    const x = 64;
-    const z = 97;
-    for (let y = 6; y <= 7; y++) {
-      session.world.set(x, y, z, BLOCK.AIR);
-      session.world.set(x + 1, y, z, BLOCK.AIR);
-    }
-    session.renderer.rebuildAt(x, 6, z);
-    session.renderer.effects.burst(x + 0.8, 6.9, z + 0.6, 0xdcc79c, 30, 4.4);
-    session.renderer.effects.burst(x + 0.8, 6.4, z + 0.6, 0x6d9689, 16, 3.2);
-    session.renderer.effects.splash(x + 0.8, 6.1, z + 1.1, 30);
-    session.renderer.effects.ring(x + 0.8, 6.1, z + 2.2, 0xd7fff6);
-    session.renderer.setTideLevel(6.1);
-    look(session, [60.5, 9.4, 114], [65, 7.2, 98]);
-    session.hud.setSuncore(4, 8);
-    session.hud.setTide(6.1);
-    session.hud.showTideNotice(0.06, 120000);
+    plantSuncore(session, 74, 92);
+    plantSuncore(session, 54, 91);
+    look(session, [70, 8.6, 112], [64, 17, 64]);
+    session.renderer.effects.ring(76, 6.1, 99, 0xbafff2);
   },
 
+  // Tide 9.6: swimming at the drowned waterline, pickaxe in hand, the face is
+  // mid-break: wireframe on the target, voxel shards bursting out of it.
+  mine(session) {
+    setTide(session, 9.6);
+    // Mining the waterline block of the terrace, sea to the left and the
+    // drowned quarry behind: the tide is already lapping this ledge.
+    const target = { x: 64, y: 9, z: 96 };
+    wireCube(session, target, 0xffffff, 0.09, 1.05);
+    ghostFill(session, target, 0xaffff0, 0.26);
+    session.renderer.effects.chunks(64.5, 9.6, 97.1, BLOCK_COLORS[BLOCK.MOSS_STONE], 18, 3.8);
+    session.renderer.effects.chunks(64.5, 9.6, 97.1, BLOCK_COLORS[BLOCK.AMBER_SAND], 8, 3.0);
+    session.renderer.effects.burst(64.5, 9.6, 97.1, 0xd8fff4, 24, 3.6);
+    session.renderer.effects.splash(64.5, 9.6, 97.2, 18);
+    look(session, [68.5, 10.6, 102], [64.3, 9.7, 97.6]);
+    session.renderer.setViewmodel('pickaxe');
+    session.hud.setHotbar(['pickaxe', 'sand', null, 'stone', null, null, 'suncore', null, null], 0);
+  },
+
+  // Tide 14.8: the mid terrace is drowned; the route upward is half built,
+  // held block in hand with the next placement outlined ahead.
   build(session) {
     setTide(session, 14.8);
-    // The route upward: a new stair from the drowned causeway to a dry lookout.
     raiseSteppedRamp(session, 80, 94, 70, 79, 14, 21, 2);
     raisePlatform(session, 69, 76, 22, 3);
-    look(session, [88, 25, 101], [64, 16, 80]);
-    session.hud.setSuncore(6, 8);
-    session.hud.setAltitude(22);
+    // Stand on the causeway the player just laid, mid-climb: the ghost step is
+    // where the next block in hand will land, with the lookout and mesa beyond.
+    look(session, [81.5, 19.5, 93.5], [76.5, 19.6, 88.5]);
     session.renderer.effects.ring(78, 14.8, 96, 0x9fffe6);
+    const ghost = { x: 76, y: 19, z: 88 };
+    ghostFill(session, ghost, 0xa8ffe6, 0.3);
+    wireCube(session, ghost, 0xd8fff8, 0.08, 1.06);
+    session.renderer.setViewmodel('block');
+    session.hud.setHotbar(['causeway', 'sand', null, 'slate', null, null, 'suncore', null, null], 0);
+    plantSuncore(session, 74, 79);
+    plantSuncore(session, 62, 74);
   },
 
   end(session) {
@@ -125,8 +235,18 @@ const STAGES = {
     session.hud.setSuncore(8, 8);
     session.hud.setClock(252);
     session.hud.setScore(2648);
+    session.hud.setAltitude(30.2);
     session.hud.showVictorySummary({ collected: 8, total: 8, elapsed: 252, score: 2648 });
   },
+};
+
+// The running order of the contact sheet and its HUD story: both counters climb
+// monotonically with the tide.
+const SHOT_HUD = {
+  cover: { clock: 164, score: 1236, suncore: 2, altitude: 12.6 },
+  mine: { clock: 186, score: 1712, suncore: 4, altitude: 10.9 },
+  build: { clock: 221, score: 2184, suncore: 6, altitude: 22.0 },
+  end: { clock: 252, score: 2648, suncore: 8, altitude: 30.2 },
 };
 
 /** Stage the scene named by ?shot=, or return null to play normally. */
@@ -134,7 +254,7 @@ export function stageFromQuery(session) {
   const params = new URLSearchParams(window.location.search);
   const name = params.get('shot');
   if (!name || !STAGES[name]) return null;
-  enterStage(session);
+  enterStage(session, SHOT_HUD[name]);
   STAGES[name](session);
   let frames = 0;
   const settle = () => {

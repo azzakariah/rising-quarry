@@ -1,3 +1,4 @@
+// 28 Nov revision: rise rules untouched; screenshots stage the monotonic tide 6.1-9.6-14.8-26.5 so the waterline visibly climbs.
 // The twist, in one class: the brine level, the slow passive rise that only
 // starts once you have banked a Suncore, the jolt every broken block adds, the
 // splash it throws over the nearest ledge, and the breath that runs out when

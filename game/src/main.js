@@ -1,3 +1,4 @@
+// 28 Nov revision: boot path unchanged; ?shot= stages the monotonic tide 6.1-9.6-14.8-26.5 sheet and its first-person cues.
 // Boot: build the fixed island, hand the camera to a staged scene when ?shot=
 // is present (so the screenshot pass is reproducible), and otherwise raise the
 // title card. The session is exposed as window.__quarry for the dev probes.

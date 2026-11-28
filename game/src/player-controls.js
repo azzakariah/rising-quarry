@@ -162,6 +162,17 @@ export class FirstPersonControls {
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
   }
 
+  /** Whether a block column sits over the player's footprint, ignoring height. */
+  overlapsColumn(x, z) {
+    const half = PLAYER.radius + 0.04;
+    return (
+      x + 1 > this.position.x - half &&
+      x < this.position.x + half &&
+      z + 1 > this.position.z - half &&
+      z < this.position.z + half
+    );
+  }
+
   /** Whether a block at (x, y, z) would intersect the player's body. */
   blocksPlayer(x, y, z) {
     const half = PLAYER.radius + 0.04;

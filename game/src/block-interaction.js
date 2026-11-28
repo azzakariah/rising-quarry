@@ -126,10 +126,13 @@ export class BlockInteraction {
 
     const kind = this.lastMinedKind === BLOCK.SUNCORE ? BLOCK.CAUSEWAY : this.lastMinedKind;
     // A block placed in the cell the feet occupy is legal: it lifts the player
-    // onto it, so a shaft never soft-locks you at the bottom.
+    // onto it, so a shaft never soft-locks you at the bottom. The feet settle a
+    // couple of centimetres into the surface they rest on, so match the cell to
+    // the footprint and the feet height with that sink taken into account.
+    const feetY = this.controls.position.y;
     const overlaps = this.controls.blocksPlayer(p.x, p.y, p.z);
     const liftsPlayer =
-      overlaps && p.y >= Math.floor(this.controls.position.y) - 0.01 && p.y <= this.controls.position.y + 0.35;
+      this.controls.overlapsColumn(p.x, p.z) && p.y + 1 >= feetY - 0.08 && p.y <= feetY + 0.35;
     if (overlaps && !liftsPlayer) return null;
 
     this.world.set(p.x, p.y, p.z, kind);

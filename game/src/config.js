@@ -1,3 +1,4 @@
+// 28 Nov revision: tuning unchanged for the monotonic tide 6.1-9.6-14.8-26.5 and the first-person cue screenshot pass.
 // Every tuning number for The Rising Quarry lives here: the world grid, the
 // three terrace bands the island is carved into, the tide's pacing, and the
 // player's body. The game reads these and nothing else, so one edit retunes it.

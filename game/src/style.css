@@ -82,9 +82,57 @@ html, body {
 .hud-diamond { color: var(--amber); font-size: 20px; }
 .hud-suncore.is-complete .hud-value { color: var(--amber); }
 
+/* The tide is the only clock, so its readout is the loudest thing in the HUD:
+   a big glowing gauge that reads at thumbnail size. */
+.hud-tide {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 232px;
+  padding: 12px 22px 14px;
+  background: rgba(3, 26, 30, 0.8);
+  border: 1px solid rgba(125, 255, 233, 0.6);
+  box-shadow: 0 0 38px rgba(60, 235, 210, 0.3), inset 0 0 26px rgba(60, 235, 210, 0.1);
+}
+.hud-tide .hud-label {
+  font-size: 15px;
+  letter-spacing: 0.34em;
+  color: #8ffff0;
+}
+.hud-tide-row {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+.hud-tide .hud-value {
+  font-size: 52px;
+  line-height: 1;
+  color: #eafffb;
+  text-shadow: 0 0 20px rgba(90, 255, 230, 0.8), 0 0 46px rgba(60, 235, 210, 0.4);
+}
+.tide-track {
+  display: block;
+  width: 100%;
+  height: 10px;
+  margin-top: 6px;
+  border-radius: 2px;
+  background: rgba(2, 16, 20, 0.85);
+  border: 1px solid rgba(120, 240, 220, 0.4);
+  overflow: hidden;
+}
+#hud-tide-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, #2ad9c2, #d9fff7);
+  box-shadow: 0 0 12px rgba(80, 250, 225, 0.9);
+  transition: transform 0.25s linear;
+}
+
 .hud-arrow {
   color: var(--brine);
-  font-size: 18px;
+  font-size: 22px;
   transition: color 0.3s;
 }
 .hud-arrow.is-critical { color: #ff8f6a; animation: pulse 0.7s infinite alternate; }
@@ -141,6 +189,51 @@ html, body {
   white-space: nowrap;
 }
 #banner.is-visible { opacity: 1; }
+
+/* Voxel hotbar: nine chunky slots, one selected, the held item filling it. */
+#hotbar {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: none;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 4px;
+  background: rgba(2, 12, 16, 0.55);
+  border: 1px solid rgba(110, 230, 210, 0.22);
+}
+#hotbar.is-visible { display: flex; }
+.hotbar-slot {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  background: rgba(26, 46, 48, 0.72);
+  border: 2px solid rgba(150, 210, 200, 0.28);
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.45);
+}
+.hotbar-slot.is-selected {
+  border-color: #f6fffb;
+  background: rgba(58, 92, 88, 0.85);
+  box-shadow: 0 0 14px rgba(140, 255, 235, 0.55), inset 0 0 12px rgba(0, 0, 0, 0.4);
+  transform: translateY(-3px);
+}
+.hotbar-slot svg {
+  width: 40px;
+  height: 40px;
+  shape-rendering: crispEdges;
+}
+.hotbar-count {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #f6fffb;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
 
 #breath {
   position: absolute;

@@ -4,6 +4,51 @@
 
 import { SUN, TIDE } from './config.js';
 
+/** Chunky pixel icons for the hotbar, drawn on a 16x16 grid. */
+const SLOT_ICONS = {
+  pickaxe: `<svg viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="7" y="5" width="2" height="10" fill="#7a5232"/>
+    <rect x="6" y="12" width="3" height="2" fill="#5d3d24"/>
+    <rect x="4" y="2" width="8" height="2" fill="#b9cbd6"/>
+    <rect x="2" y="3" width="3" height="2" fill="#9fb2be"/>
+    <rect x="11" y="3" width="3" height="2" fill="#9fb2be"/>
+    <rect x="7" y="4" width="2" height="2" fill="#4c3a2c"/>
+  </svg>`,
+  sand: `<svg viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="3" y="3" width="10" height="3" fill="#f3cd8a"/>
+    <rect x="3" y="5" width="10" height="8" fill="#dca85c"/>
+    <rect x="3" y="11" width="10" height="2" fill="#b5853f"/>
+    <rect x="5" y="8" width="2" height="2" fill="#c2914a"/>
+    <rect x="9" y="7" width="2" height="2" fill="#c2914a"/>
+  </svg>`,
+  stone: `<svg viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="3" y="3" width="10" height="3" fill="#9db3a4"/>
+    <rect x="3" y="5" width="10" height="8" fill="#6d9689"/>
+    <rect x="3" y="11" width="10" height="2" fill="#516f66"/>
+    <rect x="5" y="7" width="3" height="2" fill="#5c8075"/>
+    <rect x="9" y="9" width="2" height="2" fill="#5c8075"/>
+  </svg>`,
+  slate: `<svg viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="3" y="3" width="10" height="3" fill="#a9b5c9"/>
+    <rect x="3" y="5" width="10" height="8" fill="#8490a5"/>
+    <rect x="3" y="11" width="10" height="2" fill="#5d687c"/>
+    <rect x="4" y="7" width="3" height="2" fill="#74809a"/>
+  </svg>`,
+  causeway: `<svg viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="3" y="3" width="10" height="3" fill="#f0d9b0"/>
+    <rect x="3" y="5" width="10" height="8" fill="#dcc79c"/>
+    <rect x="3" y="11" width="10" height="2" fill="#b09a6f"/>
+    <rect x="6" y="6" width="1" height="6" fill="#c2ad81"/>
+    <rect x="9" y="6" width="1" height="6" fill="#c2ad81"/>
+  </svg>`,
+  suncore: `<svg viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="7" y="2" width="2" height="12" fill="#ffd85e"/>
+    <rect x="5" y="4" width="6" height="8" fill="#ffd85e"/>
+    <rect x="3" y="6" width="10" height="4" fill="#ffc23c"/>
+    <rect x="7" y="6" width="2" height="4" fill="#fff6c9"/>
+  </svg>`,
+};
+
 export function formatClock(seconds) {
   const whole = Math.max(0, Math.floor(seconds));
   const mm = Math.floor(whole / 60);
@@ -25,7 +70,9 @@ export class QuarryHUD {
     this.root = document.getElementById('hud');
     this.suncore = document.getElementById('hud-suncore-value');
     this.tide = document.getElementById('hud-tide-value');
+    this.tideFill = document.getElementById('hud-tide-fill');
     this.arrow = document.getElementById('hud-tide-arrow');
+    this.hotbar = document.getElementById('hotbar');
     this.altitude = document.getElementById('hud-altitude');
     this.clock = document.getElementById('hud-clock');
     this.score = document.getElementById('hud-score');
@@ -63,6 +110,24 @@ export class QuarryHUD {
     const margin = Math.max(0, TIDE.highWaterMark - level);
     this.arrow.style.opacity = margin < 4 ? '1' : '0.9';
     this.arrow.classList.toggle('is-critical', margin < 4);
+    const filled = Math.max(0, Math.min(1, level / TIDE.highWaterMark));
+    this.tideFill.style.transform = `scaleX(${filled})`;
+  }
+
+  /** Show the voxel hotbar: nine slots with the selected one holding the held item. */
+  setHotbar(items, selected = 0) {
+    this.hotbar.innerHTML = items
+      .map((item, index) => {
+        const icon = item ? SLOT_ICONS[item] : '';
+        const count = item === 'sand' ? '<span class="hotbar-count">14</span>' : item === 'causeway' ? '<span class="hotbar-count">6</span>' : '';
+        return `<span class="hotbar-slot${index === selected ? ' is-selected' : ''}">${icon}${count}</span>`;
+      })
+      .join('');
+    this.hotbar.classList.add('is-visible');
+  }
+
+  hideHotbar() {
+    this.hotbar.classList.remove('is-visible');
   }
 
   setAltitude(y) {

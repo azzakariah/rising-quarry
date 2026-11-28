@@ -59,6 +59,7 @@ export class QuarryEffects {
     scene.add(this.points);
     this.scene = scene;
     this.rings = [];
+    this.debris = [];
   }
 
   /** Throw a handful of points from a block that just broke. */
@@ -103,6 +104,31 @@ export class QuarryEffects {
     this.points.geometry.attributes.color.needsUpdate = true;
   }
 
+  /** Chunky voxel shards thrown out of a broken block. */
+  chunks(x, y, z, hex, count = 18, power = 4.6) {
+    const base = new THREE.Color(hex);
+    const geometry = new THREE.BoxGeometry(0.22, 0.22, 0.22);
+    for (let i = 0; i < count; i++) {
+      const shade = 0.78 + Math.random() * 0.5;
+      const mesh = new THREE.Mesh(
+        geometry,
+        new THREE.MeshBasicMaterial({ color: base.clone().multiplyScalar(shade), transparent: true }),
+      );
+      mesh.position.set(x + (Math.random() - 0.5) * 0.7, y + (Math.random() - 0.5) * 0.7, z + (Math.random() - 0.5) * 0.7);
+      mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      this.scene.add(mesh);
+      this.debris.push({
+        mesh,
+        vx: (Math.random() - 0.5) * power,
+        vy: Math.random() * power + 1.6,
+        vz: (Math.random() - 0.5) * power,
+        spin: (Math.random() - 0.5) * 9,
+        age: 0,
+        life: 1.15 + Math.random() * 0.5,
+      });
+    }
+  }
+
   /** A ripple ring that widens and fades at a shoreline point. */
   ring(x, y, z, hex = 0xa8fff0) {
     const geometry = new THREE.RingGeometry(0.35, 0.52, 24);
@@ -135,6 +161,24 @@ export class QuarryEffects {
       this.positions[i * 3 + 2] += this.velocities[i * 3 + 2] * dt;
     }
     this.points.geometry.attributes.position.needsUpdate = true;
+
+    for (let i = this.debris.length - 1; i >= 0; i--) {
+      const shard = this.debris[i];
+      shard.age += dt;
+      shard.vy -= 17 * dt;
+      shard.mesh.position.x += shard.vx * dt;
+      shard.mesh.position.y += shard.vy * dt;
+      shard.mesh.position.z += shard.vz * dt;
+      shard.mesh.rotation.x += shard.spin * dt;
+      shard.mesh.rotation.z += shard.spin * 0.7 * dt;
+      const t = shard.age / shard.life;
+      shard.mesh.material.opacity = Math.max(0, 1 - Math.max(0, t - 0.65) / 0.35);
+      if (t >= 1) {
+        this.scene.remove(shard.mesh);
+        shard.mesh.material.dispose();
+        this.debris.splice(i, 1);
+      }
+    }
 
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const ring = this.rings[i];
@@ -192,7 +236,69 @@ export class QuarryRenderer {
     this.buildBeacon();
     this.buildSuncoreGlows();
     this.effects = new QuarryEffects(this.scene);
+    this.buildViewmodel();
     this.resize();
+  }
+
+  /**
+   * The held tools: a chunky voxel pickaxe and a held block, parented to the
+   * camera so they sit in the lower right of the frame like a first-person
+   * game. Staged shots raise them; normal play never does.
+   */
+  buildViewmodel() {
+    this.scene.add(this.camera);
+    const flat = (hex) => new THREE.MeshBasicMaterial({ color: hex });
+    const view = new THREE.Group();
+    view.visible = false;
+    this.camera.add(view);
+    this.viewmodel = view;
+
+    const pickaxe = new THREE.Group();
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.5, 0.055), flat(0x6d4a2e));
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.13, 0.07), flat(0x46301f));
+    grip.position.y = -0.2;
+    const collar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.1), flat(0x3b2a1c));
+    collar.position.y = 0.22;
+    const headBar = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.07, 0.1), flat(0xc6d8e2));
+    headBar.position.y = 0.28;
+    const tipL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.07, 0.09), flat(0x7d94a4));
+    tipL.position.set(-0.1, 0.235, 0);
+    tipL.rotation.z = 1.45;
+    const tipR = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.07, 0.09), flat(0x7d94a4));
+    tipR.position.set(0.1, 0.235, 0);
+    tipR.rotation.z = -1.45;
+    pickaxe.add(handle, grip, collar, headBar, tipL, tipR);
+    pickaxe.position.set(0.45, -0.45, -0.62);
+    pickaxe.rotation.set(0.15, -0.35, 0.62);
+    pickaxe.scale.setScalar(0.5);
+    view.add(pickaxe);
+    this.viewmodelPickaxe = pickaxe;
+
+    const held = new THREE.Group();
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.22), flat(0xdcc79c));
+    held.add(cube);
+    const edgeMat = flat(0x8d7752);
+    const edgeBar = (w, h, d, x, y, z) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), edgeMat);
+      mesh.position.set(x, y, z);
+      held.add(mesh);
+    };
+    const e = 0.028;
+    const h = 0.115;
+    for (const ay of [-h, h]) for (const az of [-h, h]) edgeBar(0.23, e, e, 0, ay, az);
+    for (const ax of [-h, h]) for (const az of [-h, h]) edgeBar(e, 0.23, e, ax, 0, az);
+    for (const ax of [-h, h]) for (const ay of [-h, h]) edgeBar(e, e, 0.23, ax, ay, 0);
+    held.position.set(0.42, -0.27, -0.6);
+    held.rotation.set(0.3, 0.65, 0.18);
+    held.scale.setScalar(0.55);
+    view.add(held);
+    this.viewmodelBlock = held;
+  }
+
+  setViewmodel(kind) {
+    this.viewmodel.visible = !!kind;
+    this.viewmodelPickaxe.visible = kind === 'pickaxe';
+    this.viewmodelBlock.visible = kind === 'block';
   }
 
   buildSky() {

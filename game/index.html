@@ -20,8 +20,11 @@
     </div>
     <div class="hud-card hud-tide">
       <span class="hud-label">TIDE</span>
-      <span id="hud-tide-value" class="hud-value">5.4m</span>
-      <span id="hud-tide-arrow" class="hud-arrow" aria-hidden="true">▲</span>
+      <span class="hud-tide-row">
+        <span id="hud-tide-value" class="hud-value">5.4m</span>
+        <span id="hud-tide-arrow" class="hud-arrow" aria-hidden="true">▲</span>
+      </span>
+      <span class="tide-track" aria-hidden="true"><i id="hud-tide-fill"></i></span>
     </div>
   </div>
 
@@ -30,6 +33,8 @@
     <span id="hud-altitude">ALT 14.0m</span>
     <span id="hud-clock">0:00</span>
   </div>
+
+  <div id="hotbar" aria-hidden="true"></div>
 
   <div id="tide-notice"></div>
   <div id="banner"></div>

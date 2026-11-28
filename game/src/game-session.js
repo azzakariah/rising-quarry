@@ -128,6 +128,8 @@ export class GameSession {
     this.hud.showTitle(false);
     this.hud.hideResult();
     this.hud.setVisible(true);
+    this.hud.hideHotbar();
+    this.renderer.setViewmodel(null);
     this.hud.setSuncore(0, SUN.total);
     this.hud.setTide(this.tide.level);
     this.audio.ensure();
