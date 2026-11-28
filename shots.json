@@ -1,6 +1,0 @@
-[
-  { "name": "1-cover.jpg", "query": "?shot=cover&seed=20261128" },
-  { "name": "2-mine.jpg", "query": "?shot=mine&seed=20261128" },
-  { "name": "3-build.jpg", "query": "?shot=build&seed=20261128" },
-  { "name": "4-win.jpg", "query": "?shot=end&seed=20261128" }
-]
