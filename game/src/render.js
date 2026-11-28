@@ -129,7 +129,7 @@ export class QuarryRenderer {
     this.renderer.setClearColor(0x0b1218, 1);
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0x304c56, 70, 300);
+    this.scene.fog = new THREE.Fog(0x33505a, 55, 215);
     this.camera = new THREE.PerspectiveCamera(72, 16 / 9, 0.1, 900);
 
     this.brineUniform = { value: TIDE.start };
@@ -213,14 +213,18 @@ export class QuarryRenderer {
     // Big enough that its rim is past the fog, so the sea reads as open water
     // in every direction rather than a sheet with visible edges.
     const span = 760;
-    const geometry = new THREE.PlaneGeometry(span, span, 1, 1);
+    // Subdivided on purpose: fog depth is a varying interpolated per vertex, so
+    // two giant triangles would show their own diagonals as seams in the sea.
+    const geometry = new THREE.PlaneGeometry(span, span, 48, 48);
     geometry.rotateX(-Math.PI / 2);
-    this.bandTexture.repeat.set(48, 48);
+    // A deliberately non-square repeat: an even grid lines up into obvious
+    // corrugation at grazing angles, which reads as a texture bug, not water.
+    this.bandTexture.repeat.set(64, 96);
 
     // The deep body: a bright teal sheet that never fades with distance.
     this.brineBody = new THREE.Mesh(
       geometry,
-      new THREE.MeshBasicMaterial({ color: 0x17808f, transparent: true, opacity: 0.82, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: 0x1a8493, transparent: true, opacity: 0.93, depthWrite: false }),
     );
     this.brineBody.name = 'brine-body';
     this.brineBody.renderOrder = 2;
@@ -242,19 +246,21 @@ export class QuarryRenderer {
     this.scene.add(this.brineBands);
 
     // The foam edge: a glowing ribbon one block wide wherever water meets rock.
+    // Normal blending: additive foam overlaps itself into flat white plates as
+    // soon as two quads touch, which reads as ice rather than surf.
     this.foamMaterial = new THREE.MeshBasicMaterial({
-      color: 0xd9fbff,
+      color: 0xe4fdff,
       transparent: true,
-      opacity: 0.9,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.72,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
+    // The halo softens the foam's edge, but additive halos stack: three touching
+    // quads turn a shoreline into a pale sheet. Normal blending keeps it a rim.
     this.foamOuterMaterial = new THREE.MeshBasicMaterial({
-      color: 0x63dfe8,
+      color: 0x7fe6ef,
       transparent: true,
-      opacity: 0.22,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.3,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -840,9 +846,9 @@ export class QuarryRenderer {
     this.bandTexture.offset.y = (this.bandTexture.offset.y + dt * 0.045) % 1;
     this.bandTexture.offset.x = (this.bandTexture.offset.x + dt * 0.012) % 1;
     const pulse = 0.5 + Math.sin(elapsed * TIDE.foamPulse) * 0.5;
-    this.foamMaterial.opacity = 0.72 + pulse * 0.2;
-    this.foamOuterMaterial.opacity = 0.14 + pulse * 0.14;
-    this.brineBands.material.opacity = 0.16 + pulse * 0.14;
+    this.foamMaterial.opacity = 0.62 + pulse * 0.16;
+    this.foamOuterMaterial.opacity = 0.26 + pulse * 0.12;
+    this.brineBands.material.opacity = 0.06 + pulse * 0.07;
     const beaconPulse = 0.5 + Math.sin(elapsed * 1.35) * 0.5;
     this.beam.material.opacity = 0.84 + beaconPulse * 0.16;
     this.beamSheath.material.opacity = 0.12 + beaconPulse * 0.08;

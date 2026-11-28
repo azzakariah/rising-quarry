@@ -79,7 +79,9 @@ export const PLAYER = {
   jumpSpeed: 7.4,
   gravity: 22.0,
   reach: 5.6,
-  spawn: { x: 44, z: 56 },
+  // Down in the amber lowland facing the terraces, so the very first frame is
+  // the whole proposition: shelves climbing to a beacon, brine at your heels.
+  spawn: { x: 46, z: 80 },
   mouseSensitivity: 0.0022,
 };
 

@@ -37,8 +37,10 @@ export class FirstPersonControls {
     const top = this.world.heightAt(Math.floor(x), Math.floor(z));
     this.position.set(x, Math.max(1, top + 1.2), z);
     this.velocity.set(0, 0, 0);
-    this.yaw = Math.PI * 0.98;
-    this.pitch = -0.12;
+    // Face the mesa: the beacon beam is the first landmark, the terraces the
+    // first problem.
+    this.yaw = 0.02;
+    this.pitch = 0.08;
     this.onGround = false;
   }
 
