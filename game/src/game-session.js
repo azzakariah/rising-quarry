@@ -1,253 +1,278 @@
-// The run itself: title → play → win or drown → play again. Owns the frame
-// loop, the input wiring, and the two endings.
+// The run: owns the world, the camera, the tide, the Suncore hunt and the HUD,
+// and is the one place where a broken block, a placed block, a dive or the
+// beacon turn into a scored outcome. Restart rebuilds the seeded island.
 
 import * as THREE from '../vendor/three.module.min.js';
+import { WORLD, PLAYER, BEACON, BLOCK, TIDE, SUN } from './config.js';
+import { VoxelWorld } from './voxel-world.js';
 import { QuarryRenderer } from './render.js';
-import { generateQuarryArchipelago } from './voxel-world.js';
 import { FirstPersonControls } from './player-controls.js';
+import { BlockInteraction } from './block-interaction.js';
 import { RisingTide } from './tide-system.js';
 import { SuncoreObjective } from './objective-system.js';
-import { BlockInteraction } from './block-interaction.js';
+import { QuarryHUD, showRunResult } from './presentation.js';
 import { QuarryAudio } from './audio-feedback.js';
-import { QuarryHUD, formatClock } from './presentation.js';
-import { SUN, TIDE, WORLD, BEACON, PLAYER } from './config.js';
 
 export class GameSession {
   constructor(canvas) {
     this.canvas = canvas;
     this.state = 'title';
-    this.paused = false;
-    this.avatarVisible = true;
     this.elapsed = 0;
-    this.audio = new QuarryAudio();
-    this.hud = new QuarryHUD(document);
     this.lastFrame = performance.now();
-    this.accumulatedTime = 0;
+    this.photoActive = false;
 
-    this.buildWorld();
+    this.world = new VoxelWorld();
+    this.pristineBlocks = this.world.blocks.slice();
+    this.pristineTops = this.world.topAt.slice();
+
+    this.renderer = new QuarryRenderer(canvas, this.world);
+    this.controls = new FirstPersonControls(this.renderer.camera, this.world);
+    this.tide = new RisingTide(this.world, this.renderer);
+    this.audio = new QuarryAudio();
+    this.hud = new QuarryHUD();
+    this.objective = new SuncoreObjective(this.world, this.tide, this.renderer, this.audio);
+    this.interaction = new BlockInteraction(this.world, this.renderer, this);
+    this.score = 0;
+
     this.bindInput();
-    this.resize();
-    window.addEventListener('resize', () => this.resize());
-    this.hud.showTitle(true);
+    this.placePlayerAtSpawn();
     this.hud.setVisible(false);
+    this.hud.showTitle(true);
+    this.hud.setSuncore(0, SUN.total);
+    this.hud.setTide(this.tide.level);
+
     this.loop = this.loop.bind(this);
     requestAnimationFrame(this.loop);
   }
 
-  buildWorld() {
-    // A restart is the same fixed island, rebuilt from its seed: every block the
-    // last run broke or placed comes back, and every Suncore is buried again.
-    if (this.controls) this.controls.dispose();
-    this.world = generateQuarryArchipelago(WORLD.seed);
-    if (!this.renderer) {
-      this.renderer = new QuarryRenderer(this.canvas);
-    }
-    this.renderer.buildWorld(this.world);
-    this.tide = new RisingTide(this.world, this.renderer);
-    this.controls = new FirstPersonControls(this.renderer, this.world);
-    this.objective = new SuncoreObjective(this.world, this.renderer, this.tide, this.audio, this.hud);
-    this.interaction = new BlockInteraction({
-      world: this.world,
-      renderer: this.renderer,
-      tide: this.tide,
-      controls: this.controls,
-      audio: this.audio,
-      hud: this.hud,
-      objective: this.objective,
-    });
+  placePlayerAtSpawn() {
+    const x = PLAYER.spawnX + 0.5;
+    const z = PLAYER.spawnZ + 0.5;
+    const top = this.world.heightAt(PLAYER.spawnX, PLAYER.spawnZ) + 1;
+    this.controls.spawn(x, top, z, 0);
   }
 
   bindInput() {
-    const startButtons = document.querySelectorAll('[data-action="start"]');
-    startButtons.forEach((button) => button.addEventListener('click', () => this.startRun()));
+    window.addEventListener('keydown', (event) => {
+      if (event.code === 'Space' || event.code.startsWith('Arrow')) event.preventDefault();
+      this.controls.keys.add(event.code);
+      if (event.repeat) return;
+      if (event.code === 'KeyR') {
+        this.startRun();
+      } else if (event.code === 'KeyP') {
+        this.togglePhotoMode();
+      }
+    });
+    window.addEventListener('keyup', (event) => this.controls.keys.delete(event.code));
+    window.addEventListener('blur', () => this.controls.keys.clear());
+
+    document.addEventListener('pointerlockchange', () => {
+      this.controls.locked = document.pointerLockElement === this.canvas;
+    });
+
+    document.addEventListener('mousemove', (event) => {
+      if (this.photoActive) {
+        if (this.draggingPhoto) this.controls.orbit(event.movementX || 0, event.movementY || 0);
+        return;
+      }
+      if (this.controls.locked && this.state === 'playing') this.controls.aim(event.movementX || 0, event.movementY || 0);
+    });
 
     this.canvas.addEventListener('mousedown', (event) => {
+      if (this.photoActive) {
+        this.draggingPhoto = true;
+        return;
+      }
       if (this.state !== 'playing') return;
-      if (this.controls.photoMode) return;
       if (!this.controls.locked) {
-        this.controls.requestLock();
+        this.requestLock();
         return;
       }
       if (event.button === 0) this.interaction.mine();
       else if (event.button === 2) this.interaction.place();
     });
+    window.addEventListener('mouseup', () => {
+      this.draggingPhoto = false;
+    });
     this.canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-    this.canvas.addEventListener('click', () => {
-      if (this.state === 'playing' && !this.controls.photoMode && !this.controls.locked) this.controls.requestLock();
-    });
-
-    document.addEventListener('keydown', (event) => {
-      if (event.code === 'KeyR') {
-        if (this.state === 'playing' || this.state === 'won' || this.state === 'lost') this.startRun();
-      }
-      if (event.code === 'KeyP' && this.state !== 'title') {
-        const active = this.controls.togglePhotoMode();
-        this.hud.setPhotoMode(active);
-      }
-      if (event.code === 'KeyM') this.audio.toggleMute();
-      if (event.code === 'Escape' && this.controls.photoMode) {
-        this.controls.togglePhotoMode();
-        this.hud.setPhotoMode(false);
-      }
-    });
+    this.canvas.addEventListener(
+      'wheel',
+      (event) => {
+        if (this.photoActive) {
+          event.preventDefault();
+          this.controls.zoom(event.deltaY);
+        }
+      },
+      { passive: false },
+    );
+    window.addEventListener('resize', () => this.renderer.resize());
   }
 
-  resize() {
-    const width = window.innerWidth;
-    const height = window.innerHeight;
-    this.renderer.setSize(width, height);
-  }
-
-  /** Begin (or begin again) a run on the same fixed island. */
+  /** Begin (or restart) a run on the same seeded island. */
   startRun() {
-    this.audio.unlock();
-    if (this.hasRun) this.buildWorld();
-    this.hasRun = true;
-    this.avatarVisible = true;
-    this.paused = false;
-    this.elapsed = 0;
-    this.state = 'playing';
-    this.controls.enabled = true;
-    if (this.controls.photoMode) {
-      this.controls.photoMode = false;
-      this.hud.setPhotoMode(false);
-    }
-    this.controls.spawnAt(PLAYER.spawn.x, PLAYER.spawn.z);
+    this.restorePristineWorld();
     this.tide.reset();
     this.objective.reset();
-    this.interaction.reset();
-    this.hud.hideResult();
+    this.elapsed = 0;
+    this.score = 0;
+    this.placePlayerAtSpawn();
+    this.renderer.setTideLevel(this.tide.level);
+    this.renderer.updateFoam(this.world, this.tide.level, true);
+    this.renderer.suncoreVisuals.forEach((visual) => {
+      visual.group.visible = true;
+    });
+    this.photoActive = false;
+    this.controls.exitPhotoMode();
+    this.hud.setPhotoMode(false);
+    this.state = 'playing';
     this.hud.showTitle(false);
+    this.hud.hideResult();
     this.hud.setVisible(true);
-    this.hud.setLookHint(false);
-    this.hud.setScore(0, 0);
-    this.controls.requestLock();
-    this.updateHud(0);
+    this.hud.setSuncore(0, SUN.total);
+    this.hud.setTide(this.tide.level);
+    this.audio.ensure();
+    this.requestLock();
   }
 
-  updateHud(dt) {
-    this.hud.setSuncores(this.objective.collected, SUN.count);
-    this.hud.setTide(this.tide.level, this.tide.peak);
-    this.hud.setAltitude(this.controls.position.y);
-    this.hud.setScore(this.objective.computeScore(this.elapsed), this.elapsed);
-    this.hud.setLookHint(!this.controls.locked && !this.controls.photoMode);
-    this.hud.tick(dt);
+  /** Pointer lock can reject (headless, iframe); a refusal is not an error. */
+  requestLock() {
+    try {
+      const request = this.canvas.requestPointerLock?.();
+      if (request && typeof request.catch === 'function') request.catch(() => {});
+    } catch {
+      /* the next click will ask again */
+    }
+  }
 
-    const dist = this.objective.distanceToBeacon(this.controls.position);
-    if (this.objective.complete) {
-      this.hud.setBeaconHint(
-        this.objective.summitActions === 0
-          ? 'BANKED · TOUCH THE BEACON AFTER A MINE AT THE SUMMIT'
-          : `BEACON ${dist.toFixed(0)}m`,
-      );
+  restorePristineWorld() {
+    this.world.blocks.set(this.pristineBlocks);
+    this.world.topAt.set(this.pristineTops);
+    this.renderer.world = this.world;
+    this.renderer.rebuildAllTerrain();
+  }
+
+  onBlockMined({ x, y, z, kind }) {
+    this.audio.playBlockBreakCue(kind === BLOCK.CAUSEWAY ? 1.15 : 1);
+    if (this.distanceToBeacon(x, z) < BEACON.actionRadius) this.objective.noteSummitAction();
+
+    if (kind === BLOCK.SUNCORE) {
+      const site = this.world.sunCoreSites.find((s) => s.x === x && s.y === y && s.z === z);
+      if (site && this.objective.collect(site)) {
+        this.hud.setSuncore(this.objective.collected, SUN.total);
+        this.hud.showBanner(
+          this.objective.complete ? 'EVERY SUNCORE BANKED — CLIMB TO THE BEACON' : `SUNCORE ${this.objective.collected}/${SUN.total}`,
+        );
+      }
+      return;
+    }
+
+    const gained = this.tide.riseFromMine(x, y, z);
+    this.hud.showTideNotice(gained);
+    this.hud.setTide(this.tide.level);
+  }
+
+  onBlockPlaced({ x, z }) {
+    if (this.distanceToBeacon(x, z) < BEACON.actionRadius) this.objective.noteSummitAction();
+    this.hud.setTide(this.tide.level);
+  }
+
+  playBlockPlacedCue() {
+    this.audio.playBlockBreakCue(1.7);
+  }
+
+  distanceToBeacon(x, z) {
+    return Math.hypot(x + 0.5 - (BEACON.x + 0.5), z + 0.5 - (BEACON.z + 0.5));
+  }
+
+  togglePhotoMode() {
+    if (this.state !== 'playing' && this.state !== 'staged') return;
+    this.photoActive = !this.photoActive;
+    if (this.photoActive) {
+      const eye = this.controls.position.clone();
+      const ahead = eye.add(this.controls.direction().multiplyScalar(9));
+      this.controls.enterPhotoMode(ahead);
+      this.controls.photo.pitch = -0.22;
+      this.controls.photo.distance = 20;
+      this.controls.photo.yaw = this.controls.yaw + Math.PI;
+      if (document.pointerLockElement) document.exitPointerLock();
     } else {
-      this.hud.setBeaconHint(
-        `BEACON ${dist.toFixed(0)}m · ${SUN.count - this.objective.collected} SUNCORE LEFT${this.veinBearingText()}`,
-      );
+      this.controls.exitPhotoMode();
     }
+    this.hud.setPhotoMode(this.photoActive);
   }
 
-  /** A compass line to the nearest vein still in the ground, so digging has aim. */
-  veinBearingText() {
-    const nearest = this.objective.nearestRemaining(this.controls.position);
-    if (!nearest || nearest.distance > 26) return '';
-    const dx = nearest.site.x + 0.5 - this.controls.position.x;
-    const dz = nearest.site.z + 0.5 - this.controls.position.z;
-    const fx = -Math.sin(this.controls.yaw);
-    const fz = -Math.cos(this.controls.yaw);
-    const angle = Math.atan2(fx * dz - fz * dx, fx * dx + fz * dz);
-    const arrows = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
-    const index = ((Math.round((angle / (Math.PI * 2)) * 8) % 8) + 8) % 8;
-    return ` · VEIN ${nearest.distance.toFixed(0)}m ${arrows[index]}`;
-  }
-
-  updatePlaying(dt) {
-    if (this.paused) {
-      this.controls.update(dt);
-      this.interaction.updatePreview();
-      this.renderer.rebuildDirtyChunks(this.world);
-      this.updateHud(dt);
-      return;
-    }
-    this.elapsed += dt;
-    this.controls.update(dt);
-
-    const rise = this.tide.advanceQuarryWaterline(dt, this.objective.collected);
-    if (rise > 0) this.tide.refresh(dt);
-
-    const breathState = this.tide.updateBreath(dt, this.controls.position);
-    this.hud.showBreath(this.tide.breathFraction(), breathState.inBrine, breathState.submerged);
-
-    this.interaction.tick(dt);
-    this.interaction.updatePreview();
-    this.renderer.updateSuncoreProximity(this.controls.position, SUN.senseRadius);
-    this.renderer.rebuildDirtyChunks(this.world);
-
-    if (breathState.drowned) {
-      this.showFloodedSummary();
-      return;
-    }
-
-    const approach = this.objective.evaluateBeaconApproach(this.controls.position);
-    if (approach.win) this.showVictorySummary();
-
-    this.updateHud(dt);
-  }
-
-  updateIdle(dt) {
-    // Title and end states still breathe: the water keeps shimmering so the
-    // islands in the background look alive behind the panels.
-    this.renderer.animate(dt, performance.now() / 1000);
-    if (this.state === 'staged' && this.stagedTick) this.stagedTick();
-  }
-
-  showVictorySummary() {
+  win() {
+    if (this.state !== 'playing') return;
     this.state = 'won';
-    this.controls.enabled = false;
-    this.controls.releaseLock();
-    this.tide.frozenFor = 9999;
+    this.tide.freeze();
+    this.score = this.objective.score(this.elapsed);
     this.audio.playWinArpeggio();
-    this.renderer.burstSplash({ x: BEACON.x + 0.5, y: BEACON.baseY + 1, z: BEACON.z + 0.5 });
-    const score = this.objective.computeScore(this.elapsed);
-    this.hud.setVisible(false);
-    this.hud.showRunResult({
-      outcome: 'win',
-      collected: this.objective.collected,
+    if (document.pointerLockElement) document.exitPointerLock();
+    showRunResult(this.hud, 'won', {
+      score: this.score,
       elapsed: this.elapsed,
-      score,
-      onRestart: () => this.startRun(),
+      collected: this.objective.collected,
+      total: SUN.total,
     });
   }
 
-  showFloodedSummary() {
+  lose() {
+    if (this.state !== 'playing') return;
     this.state = 'lost';
-    this.controls.enabled = false;
-    this.controls.releaseLock();
-    this.audio.playFloodedCue();
-    const score = this.objective.computeScore(this.elapsed);
-    this.hud.setVisible(false);
-    this.hud.showRunResult({
-      outcome: 'lost',
-      title: 'THE BRINE TOOK YOU',
-      reason: `You ran out of air under the tide at ${this.tide.level.toFixed(1)}m. The sea is the only thing that can kill you here.`,
-      collected: this.objective.collected,
+    this.tide.freeze();
+    this.score = this.objective.score(this.elapsed);
+    if (document.pointerLockElement) document.exitPointerLock();
+    showRunResult(this.hud, 'lost', {
+      score: this.score,
       elapsed: this.elapsed,
-      score,
-      onRestart: () => this.startRun(),
+      collected: this.objective.collected,
+      total: SUN.total,
+      level: this.tide.level,
     });
+  }
+
+  updateHud() {
+    this.hud.setSuncore(this.objective.collected, SUN.total);
+    this.hud.setTide(this.tide.level);
+    this.hud.setAltitude(this.controls.position.y);
+    this.hud.setClock(this.elapsed);
+    this.hud.setScore(this.objective.score(this.elapsed));
+    const showBreath = this.tide.underwater || this.tide.breath < TIDE.breathSeconds - 0.05;
+    this.hud.setBreath(this.tide.breath / TIDE.breathSeconds, showBreath);
   }
 
   loop(now) {
     requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, Math.max(0, (now - this.lastFrame) / 1000));
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
-    this.renderer.animate(dt, now / 1000);
-    if (this.state === 'playing') this.updatePlaying(dt);
-    else this.updateIdle(dt);
-    // The diver is a third-person affordance: photo mode and staged shots only.
-    const showAvatar =
-      this.avatarVisible && (this.state === 'staged' || (this.state === 'playing' && this.controls.photoMode));
-    this.renderer.updateAvatar(this.controls.position, this.controls.yaw, showAvatar);
-    this.renderer.render();
+
+    if (this.state === 'playing') {
+      this.elapsed += dt;
+      this.tide.update(dt, this.controls.position);
+      if (!this.photoActive) this.controls.update(dt, this.tide.level);
+      else this.controls.updateCamera(true);
+      this.interaction.update();
+      if (this.tide.drowned) this.lose();
+      else if (this.objective.evaluate(this.controls.position)) this.win();
+      this.updateHud();
+    } else if (this.state === 'title') {
+      this.titleCamera(now);
+    } else if (this.photoActive) {
+      this.controls.updateCamera(false);
+    }
+
+    this.renderer.render(dt);
+  }
+
+  /** A slow orbit of the threatened island behind the title card. */
+  titleCamera(now) {
+    const angle = now * 0.00006;
+    const camera = this.renderer.camera;
+    camera.position.set(
+      WORLD.half + Math.sin(angle) * 72,
+      30 + Math.sin(angle * 1.7) * 3,
+      WORLD.half + Math.cos(angle) * 72,
+    );
+    camera.lookAt(new THREE.Vector3(WORLD.half, 14, WORLD.half));
   }
 }

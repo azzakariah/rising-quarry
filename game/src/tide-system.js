@@ -1,121 +1,89 @@
-// THE TWIST. Every block mined lifts the brine, and the brine never stops
-// creeping up on its own once the first Suncore is out of the ground. This
-// module owns the waterline, the lungs, and the moment the sea wins.
+// The twist, in one class: the brine level, the slow passive rise that only
+// starts once you have banked a Suncore, the jolt every broken block adds, the
+// splash it throws over the nearest ledge, and the breath that runs out when
+// the water gets over your head.
 
-import { TIDE, TERRAIN, PLAYER } from './config.js';
+import { TIDE } from './config.js';
+
+/**
+ * Advance the waterline for one frame. Returns the metres gained. Before the
+ * first Suncore the rise is nearly nothing, so the opening minute is a choice,
+ * not a punishment; afterwards it creeps up on its own as well.
+ */
+export function advanceQuarryWaterline(tide, dt, context = {}) {
+  if (tide.frozen) return 0;
+  const rate = context.firstCore ? TIDE.passiveRise : TIDE.earlyRise;
+  const before = tide.level;
+  tide.level = Math.min(TIDE.highWaterMark, tide.level + rate * dt);
+  tide.peak = Math.max(tide.peak, tide.level);
+  const gained = tide.level - before;
+  if (gained > 0) tide.renderer.setTideLevel(tide.level);
+  return gained;
+}
 
 export class RisingTide {
   constructor(world, renderer) {
     this.world = world;
     this.renderer = renderer;
-    this.level = TIDE.start;
-    this.peak = TIDE.start;
-    this.frozenFor = 0;
-    this.breath = TIDE.breathSeconds;
-    this.submerged = false;
-    this.drowned = false;
-    this.lastNotice = 0;
-    this.heldNotices = 0;
-    renderer.setTideLevel(this.level);
+    this.reset();
   }
 
   reset() {
     this.level = TIDE.start;
+    this.startLevel = TIDE.start;
     this.peak = TIDE.start;
-    this.frozenFor = 0;
     this.breath = TIDE.breathSeconds;
-    this.submerged = false;
+    this.frozen = false;
+    this.firstCore = false;
     this.drowned = false;
+    this.underwater = false;
+    this.lastMineNotice = 0;
     this.renderer.setTideLevel(this.level);
-    this.renderer.updateFoam(this.world, this.level);
+    this.renderer.updateFoam(this.world, this.level, true);
   }
 
-  /** Mining is progress AND cost: this is the cost, in metres of sea. */
-  liftFromMine() {
-    const before = this.level;
-    this.level = Math.min(TIDE.ceiling, this.level + TIDE.liftPerMine);
-    this.peak = Math.max(this.peak, this.level);
-    const gain = this.level - before;
-    this.renderer.setTideLevel(this.level);
-    return gain;
-  }
+  /** One frame of rise plus the player's air budget. */
+  update(dt, playerPosition) {
+    advanceQuarryWaterline(this, dt, { firstCore: this.firstCore });
 
-  /** A Suncore buys a moment of calm: the passive drift stops for a while. */
-  holdFromSuncore(seconds = 12) {
-    this.frozenFor = Math.max(this.frozenFor, seconds);
-  }
-
-  /**
-   * The passive rise. Zero until the first Suncore is found, so the opening
-   * minute teaches the rule before it punishes: mining lifts the water and you
-   * watch it happen, and only then does it start climbing on its own.
-   */
-  advanceQuarryWaterline(dt, suncoresHeld) {
-    if (this.frozenFor > 0) {
-      this.frozenFor = Math.max(0, this.frozenFor - dt);
-      return 0;
-    }
-    let rate;
-    if (suncoresHeld <= 0) rate = TIDE.passiveBeforeFirst;
-    else rate = TIDE.passiveBase + TIDE.passivePerSuncore * suncoresHeld;
-    if (this.level >= TIDE.ceiling) return 0;
-    const before = this.level;
-    this.level = Math.min(TIDE.ceiling, this.level + rate * dt);
-    this.peak = Math.max(this.peak, this.level);
-    return this.level - before;
-  }
-
-  /** Re-find the shoreline and drip particles at the new waterline. */
-  refresh(dt) {
-    this.renderer.setTideLevel(this.level);
-    this.renderer.updateFoam(this.world, this.level);
-    this.renderer.dripAtWaterline(this.world, dt);
-  }
-
-  /** Is this point wet? Used for the eye tint and the lung check. */
-  isUnder(point) {
-    return this.level > point;
-  }
-
-  /**
-   * Breath and drowning. The only way to lose is to be in the brine when the
-   * lungs run out: there are no falls to die from, because the tide is the
-   * whole game.
-   */
-  updateBreath(dt, playerPosition) {
-    const chest = playerPosition.y + 1.0;
-    const eyes = playerPosition.y + PLAYER.eyeHeight;
-    const inBrine = this.level > chest;
-    this.submerged = this.level > eyes;
-    if (inBrine) {
+    const eye = playerPosition.y + 1.56;
+    this.underwater = eye < this.level - 0.02;
+    if (this.underwater) {
       this.breath = Math.max(0, this.breath - dt);
-      if (this.breath <= 0 && !this.drowned) this.drowned = true;
+      if (this.breath <= 0) this.drowned = true;
     } else {
-      this.breath = Math.min(TIDE.breathSeconds, this.breath + dt * 2.6);
+      this.breath = Math.min(TIDE.breathSeconds, this.breath + dt * (TIDE.breathSeconds / TIDE.breathRefillSeconds));
     }
-    return { inBrine, submerged: this.submerged, breath: this.breath, drowned: this.drowned };
+    return this.level;
   }
 
-  breathFraction() {
-    return this.breath / TIDE.breathSeconds;
-  }
+  /** A mined block lifts the brine and spills it over the closest shoreline. */
+  riseFromMine(x, y, z) {
+    const before = this.level;
+    this.level = Math.min(TIDE.highWaterMark + 0.15, this.level + TIDE.mineRise);
+    this.peak = Math.max(this.peak, this.level);
+    const gained = this.level - before;
+    this.renderer.setTideLevel(this.level);
 
-  /** How much dry margin the player has left before the sea reaches them. */
-  marginAbove(playerPosition) {
-    return this.level - playerPosition.y;
-  }
-
-  /** The nearest shoreline within reach, so a mine visibly spills somewhere. */
-  spillNearestShore(point) {
-    const cell = this.renderer.nearestShoreCell(this.world, point, TIDE.splashSearchRadius);
-    if (cell) {
-      this.renderer.burstSplash(cell);
-      return cell;
+    // Local causality: the nearest ledge the water can cross gets the splash.
+    const shore = this.world.closestShore(x, z, this.level, 15);
+    if (shore) {
+      this.renderer.effects.splash(shore.x, shore.y, shore.z, 22);
+      this.renderer.effects.ring(shore.x, shore.y, shore.z);
     }
-    return null;
+    return gained;
   }
 
-  ceilingFraction() {
-    return (this.level - TIDE.start) / (TERRAIN.highWater - TIDE.start);
+  /** A Suncore buys back a little margin and arms the passive rise. */
+  bankSuncore() {
+    this.firstCore = true;
+    this.level = Math.max(this.startLevel, this.level - TIDE.coreDrop);
+    this.renderer.setTideLevel(this.level);
+    this.renderer.updateFoam(this.world, this.level, true);
+    return TIDE.coreDrop;
+  }
+
+  freeze() {
+    this.frozen = true;
   }
 }

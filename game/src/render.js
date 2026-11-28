@@ -1,874 +1,661 @@
-// Everything the player sees. Three value layers on purpose: a dark sky, a
-// bright foam band at the tideline, and a black foreground silhouette, so even
-// a 150-pixel thumbnail keeps the waterline. All geometry is generated here
-// from the voxel world; there are no image files and no network requests.
+// The three.js side of The Rising Quarry: a dusk sky, a voxel island meshed in
+// chunks, a luminous brine plane that owns the waterline, foam strips rebuilt
+// wherever land meets water, the beacon beam, buried Suncore glows and the
+// particle effects mining and placing throw off.
 
 import * as THREE from '../vendor/three.module.min.js';
-import { WORLD, BLOCKS, BLOCK_STYLE, STAIN_BANDS, HIGH_WATER_BAND, BEACON, TIDE } from './config.js';
+import { WORLD, TIDE, BEACON, BLOCK, BLOCK_COLORS, STAIN_LEVELS, SKY } from './config.js';
 
-const CHUNK = WORLD.chunk;
+const CHUNK = 32;
+const WATER_COLORS = { deep: 0x0f5c66, shallow: 0x45d4c0, foam: 0xf0fffa };
 
-// Six face directions: the plane they sit on and the shade each gets, which
-// is what gives the island its carved, legible value structure without real
-// shadows. Corners are wound counter-clockwise seen from outside.
-const FACES = [
-  { dir: [0, 1, 0], shade: 1.0, corners: [[0, 1, 1], [1, 1, 1], [0, 1, 0], [1, 1, 0]], side: false },
-  { dir: [0, -1, 0], shade: 0.5, corners: [[1, 0, 1], [0, 0, 1], [1, 0, 0], [0, 0, 0]], side: false },
-  { dir: [1, 0, 0], shade: 0.9, corners: [[1, 1, 1], [1, 0, 1], [1, 1, 0], [1, 0, 0]], side: true },
-  { dir: [-1, 0, 0], shade: 0.74, corners: [[0, 1, 0], [0, 0, 0], [0, 1, 1], [0, 0, 1]], side: true },
-  { dir: [0, 0, 1], shade: 0.84, corners: [[0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]], side: true },
-  { dir: [0, 0, -1], shade: 0.66, corners: [[1, 0, 0], [0, 0, 0], [1, 1, 0], [0, 1, 0]], side: true },
+const FACE_TABLE = [
+  { dir: [1, 0, 0], shade: 0.86, corners: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]] },
+  { dir: [-1, 0, 0], shade: 0.74, corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]] },
+  { dir: [0, 1, 0], shade: 1.0, corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]] },
+  { dir: [0, -1, 0], shade: 0.5, corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
+  { dir: [0, 0, 1], shade: 0.94, corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
+  { dir: [0, 0, -1], shade: 0.8, corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] },
 ];
-const FACE_INDICES = [0, 1, 2, 2, 1, 3];
 
-function hash3(x, y, z) {
-  let h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) | 0;
+function colorFor(kind) {
+  const hex = BLOCK_COLORS[kind] ?? 0xff00ff;
+  return new THREE.Color(hex);
+}
+
+/** A tiny deterministic value for per-block colour jitter. */
+function cellNoise(x, y, z) {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(z | 0, 1442695041);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-/** A soft round dot, drawn once and reused by every glow and particle. */
-function makeRadialTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255,255,255,0)') {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, inner);
-  grad.addColorStop(0.45, 'rgba(255,255,255,0.55)');
-  grad.addColorStop(1, outer);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/** Dusk sky: near-black overhead, an amber burn at the horizon, cold below. */
-function makeDuskSkyTexture() {
-  const w = 8;
-  const h = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  // v=0 (canvas bottom) is the sphere's nadir, v=0.5 the horizon, v=1 the zenith.
-  grad.addColorStop(0.0, '#0b1826'); // zenith: near black-blue
-  grad.addColorStop(0.26, '#12303f');
-  grad.addColorStop(0.4, '#26505c');
-  grad.addColorStop(0.468, '#6d8f8b');
-  grad.addColorStop(0.497, '#d99a5c'); // the burn right on the horizon
-  grad.addColorStop(0.512, '#9a6a46');
-  grad.addColorStop(0.55, '#3c4d55');
-  grad.addColorStop(0.74, '#182028');
-  grad.addColorStop(1.0, '#080e13');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.magFilter = THREE.LinearFilter;
-  return tex;
-}
-
-/** The tide's surface banding: bright foam ribs on a deep teal field. */
-function makeBrineBandTexture() {
-  const w = 128;
-  const h = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0.0, 'rgba(24,120,132,0.28)');
-  grad.addColorStop(0.34, 'rgba(120,231,240,0.5)');
-  grad.addColorStop(0.5, 'rgba(226,255,255,0.66)');
-  grad.addColorStop(0.64, 'rgba(96,214,230,0.4)');
-  grad.addColorStop(1.0, 'rgba(18,84,98,0.26)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(9, 9);
-  return tex;
-}
-
-/**
- * Stamps the submerged tint into any block material: everything below the
- * waterline turns dark teal, without rebuilding a single chunk mesh each time
- * the tide moves. One uniform, one shader edit.
- */
-function applyBrineTint(material, brineUniform) {
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uBrineY = brineUniform;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vQuarryY;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvQuarryY = position.y;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uBrineY;\nvarying float vQuarryY;')
-      .replace(
-        '#include <dithering_fragment>',
-        `#include <dithering_fragment>
-        float drowned = smoothstep(uBrineY + 0.35, uBrineY - 0.9, vQuarryY);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.03, 0.13, 0.17), drowned * 0.46);`,
-      );
-  };
-  material.customProgramCacheKey = () => 'quarry-brine';
-  return material;
-}
-
-export class QuarryRenderer {
-  constructor(canvas) {
-    this.canvas = canvas;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.setClearColor(0x0b1218, 1);
-
-    this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0x33505a, 55, 215);
-    this.camera = new THREE.PerspectiveCamera(72, 16 / 9, 0.1, 900);
-
-    this.brineUniform = { value: TIDE.start };
-    this.bandTexture = makeBrineBandTexture();
-    this.dotTexture = makeRadialTexture();
-
-    this.chunkMeshes = new Map(); // "cx,cz" -> THREE.Group
-    this.materials = {};
-    this.heightCache = null;
-    this.foamLevel = null;
-
-    this.buildMaterials();
-    this.buildSky();
-    this.buildLights();
-    this.buildOcean();
-    this.buildBeacon();
-    this.buildParticles();
-    this.buildPlacementPreview();
-    this.buildAvatar();
-    this.spawnPointLights = [];
-
-    this.clockTime = 0;
+/** One burst of additive/tinted points used for break, splash and drip effects. */
+export class QuarryEffects {
+  constructor(scene) {
+    this.max = 720;
+    this.cursor = 0;
+    this.positions = new Float32Array(this.max * 3);
+    this.colors = new Float32Array(this.max * 3);
+    this.velocities = new Float32Array(this.max * 3);
+    this.life = new Float32Array(this.max);
+    this.positions.fill(-999);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
+    this.points = new THREE.Points(
+      geometry,
+      new THREE.PointsMaterial({
+        size: 0.17,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        sizeAttenuation: true,
+      }),
+    );
+    this.points.frustumCulled = false;
+    scene.add(this.points);
+    this.scene = scene;
+    this.rings = [];
   }
 
-  // -------------------------------------------------------------- setup
-
-  buildMaterials() {
-    for (const [key, style] of Object.entries(BLOCK_STYLE)) {
-      const kind = Number(key);
-      let material;
-      if (kind === BLOCKS.SUNCORE) {
-        material = new THREE.MeshBasicMaterial({ color: style.color, vertexColors: true, fog: true });
-      } else {
-        material = new THREE.MeshLambertMaterial({
-          color: style.color,
-          vertexColors: true,
-          side: THREE.DoubleSide,
-        });
-        applyBrineTint(material, this.brineUniform);
-      }
-      material.name = style.name;
-      this.materials[kind] = material;
+  /** Throw a handful of points from a block that just broke. */
+  burst(x, y, z, hex, count = 16, power = 3.6) {
+    const color = new THREE.Color(hex);
+    for (let i = 0; i < count; i++) {
+      const at = this.cursor;
+      this.cursor = (this.cursor + 1) % this.max;
+      this.positions[at * 3] = x + (Math.random() - 0.5) * 0.8;
+      this.positions[at * 3 + 1] = y + (Math.random() - 0.5) * 0.8;
+      this.positions[at * 3 + 2] = z + (Math.random() - 0.5) * 0.8;
+      this.velocities[at * 3] = (Math.random() - 0.5) * power;
+      this.velocities[at * 3 + 1] = Math.random() * power + 1.2;
+      this.velocities[at * 3 + 2] = (Math.random() - 0.5) * power;
+      this.colors[at * 3] = color.r;
+      this.colors[at * 3 + 1] = color.g;
+      this.colors[at * 3 + 2] = color.b;
+      this.life[at] = 0.5 + Math.random() * 0.7;
     }
-    // Stained cliff bands are baked into vertex colours; nothing extra here.
+    this.points.geometry.attributes.color.needsUpdate = true;
+  }
+
+  /** Brine thrown up where a mined block's nearest ledge spills. */
+  splash(x, y, z, count = 18) {
+    this.burst(x, y + 0.1, z, 0xd7fff4, count, 2.4);
+  }
+
+  /** One brine drip off a drowned ledge, falling back into the water. */
+  drip(x, y, z) {
+    const at = this.cursor;
+    this.cursor = (this.cursor + 1) % this.max;
+    this.positions[at * 3] = x;
+    this.positions[at * 3 + 1] = y;
+    this.positions[at * 3 + 2] = z;
+    this.velocities[at * 3] = (Math.random() - 0.5) * 0.25;
+    this.velocities[at * 3 + 1] = -0.6;
+    this.velocities[at * 3 + 2] = (Math.random() - 0.5) * 0.25;
+    this.colors[at * 3] = 0.55;
+    this.colors[at * 3 + 1] = 0.95;
+    this.colors[at * 3 + 2] = 0.9;
+    this.life[at] = 0.7;
+    this.points.geometry.attributes.color.needsUpdate = true;
+  }
+
+  /** A ripple ring that widens and fades at a shoreline point. */
+  ring(x, y, z, hex = 0xa8fff0) {
+    const geometry = new THREE.RingGeometry(0.35, 0.52, 24);
+    const material = new THREE.MeshBasicMaterial({
+      color: hex,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, y + 0.05, z);
+    this.scene.add(mesh);
+    this.rings.push({ mesh, age: 0, life: 1.1 });
+  }
+
+  update(dt) {
+    for (let i = 0; i < this.max; i++) {
+      if (this.life[i] <= 0) continue;
+      this.life[i] -= dt;
+      if (this.life[i] <= 0) {
+        this.positions[i * 3 + 1] = -999;
+        continue;
+      }
+      this.velocities[i * 3 + 1] -= 13 * dt;
+      this.positions[i * 3] += this.velocities[i * 3] * dt;
+      this.positions[i * 3 + 1] += this.velocities[i * 3 + 1] * dt;
+      this.positions[i * 3 + 2] += this.velocities[i * 3 + 2] * dt;
+    }
+    this.points.geometry.attributes.position.needsUpdate = true;
+
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const ring = this.rings[i];
+      ring.age += dt;
+      const t = ring.age / ring.life;
+      ring.mesh.scale.setScalar(1 + t * 6);
+      ring.mesh.material.opacity = 0.85 * (1 - t);
+      if (t >= 1) {
+        this.scene.remove(ring.mesh);
+        ring.mesh.geometry.dispose();
+        ring.mesh.material.dispose();
+        this.rings.splice(i, 1);
+      }
+    }
+  }
+}
+
+/** The whole world's look: sky, lights, terrain, brine, foam, beacon, glows. */
+export class QuarryRenderer {
+  constructor(canvas, world) {
+    this.world = world;
+    this.canvas = canvas;
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(SKY.bottom);
+    this.scene.fog = new THREE.FogExp2(SKY.fog, 0.0036);
+
+    this.camera = new THREE.PerspectiveCamera(72, 1, 0.1, 420);
+    this.camera.position.set(WORLD.half, 20, WORLD.half + 34);
+
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(1);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.4;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    this.blockColors = new Map();
+    for (const kind of Object.values(BLOCK)) this.blockColors.set(kind, colorFor(kind));
+
+    this.tint = {
+      uTide: { value: TIDE.start },
+      uHighWater: { value: TIDE.highWaterMark },
+      uStainY: { value: STAIN_LEVELS.slice() },
+    };
+
+    this.chunks = new Map();
+    this.suncoreVisuals = [];
+    this.waterLevel = TIDE.start;
+    this.time = 0;
+
+    this.buildSky();
+    this.buildLights();
+    this.buildTerrain();
+    this.buildRopes();
+    this.buildWater();
+    this.buildBeacon();
+    this.buildSuncoreGlows();
+    this.effects = new QuarryEffects(this.scene);
+    this.resize();
   }
 
   buildSky() {
-    const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(520, 24, 18),
-      new THREE.MeshBasicMaterial({ map: makeDuskSkyTexture(), side: THREE.BackSide, fog: false, depthWrite: false }),
-    );
-    sky.name = 'dusk-sky';
-    sky.renderOrder = -10;
-    this.scene.add(sky);
-    this.sky = sky;
+    const geometry = new THREE.SphereGeometry(240, 32, 20);
+    const material = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uTop: { value: new THREE.Color(SKY.top) },
+        uHorizon: { value: new THREE.Color(SKY.horizon) },
+        uBottom: { value: new THREE.Color(SKY.bottom) },
+        uSunColor: { value: new THREE.Color(SKY.sunColor) },
+        uSunDir: { value: new THREE.Vector3(-0.62, 0.16, 0.77).normalize() },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vDir;
+        uniform vec3 uTop, uHorizon, uBottom, uSunColor, uSunDir;
+        void main() {
+          vec3 dir = normalize(vDir);
+          float h = dir.y;
+          vec3 col = mix(uHorizon, uTop, smoothstep(0.0, 0.6, h));
+          col = mix(uBottom, col, smoothstep(-0.3, 0.02, h));
+          float sun = pow(max(dot(dir, normalize(uSunDir)), 0.0), 48.0);
+          col += uSunColor * sun * 2.2;
+          float glow = pow(max(dot(dir, normalize(vec3(uSunDir.x, 0.02, uSunDir.z))), 0.0), 5.0);
+          col += uSunColor * glow * smoothstep(-0.05, 0.18, h) * 0.32;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    // The dome follows the camera (see render) so its far side never clips
+    // against the camera's far plane and shows the raw background colour.
+    this.sky = new THREE.Mesh(geometry, material);
+    this.sky.frustumCulled = false;
+    this.sky.renderOrder = -1;
+    this.scene.add(this.sky);
   }
 
   buildLights() {
-    const hemi = new THREE.HemisphereLight(0xb2e2ee, 0x22303b, 1.15);
-    this.scene.add(hemi);
-
-    // A low sun from the south-east: the side every screenshot camera faces, so
-    // the terraces are lit rather than a black silhouette.
-    const sun = new THREE.DirectionalLight(0xffc48a, 2.05);
-    sun.position.set(112, 86, 132);
-    sun.target.position.set(WORLD.sizeX / 2, 12, WORLD.sizeZ / 2);
+    this.scene.add(new THREE.HemisphereLight(0xa8b8e8, 0x14242a, 1.55));
+    const sun = new THREE.DirectionalLight(0xffb173, 3.0);
+    sun.position.set(-70, 34, 92);
     this.scene.add(sun);
-    this.scene.add(sun.target);
-
-    // A cold counter-light from the north so the far faces still read.
-    const rim = new THREE.DirectionalLight(0x74d6e6, 0.7);
-    rim.position.set(20, 26, -90);
-    this.scene.add(rim);
-
-    this.beaconLight = new THREE.PointLight(0xffd98a, 2.6, 60, 2);
-    this.beaconLight.position.set(BEACON.x + 0.5, BEACON.baseY + 3.5, BEACON.z + 0.5);
-    this.scene.add(this.beaconLight);
+    const fill = new THREE.DirectionalLight(0x9fb4e6, 1.5);
+    fill.position.set(90, 40, 40);
+    this.scene.add(fill);
+    const bounce = new THREE.DirectionalLight(0x4f86c8, 0.8);
+    bounce.position.set(-40, 18, -90);
+    this.scene.add(bounce);
   }
 
-  buildOcean() {
-    // Big enough that its rim is past the fog, so the sea reads as open water
-    // in every direction rather than a sheet with visible edges.
-    const span = 760;
-    // Subdivided on purpose: fog depth is a varying interpolated per vertex, so
-    // two giant triangles would show their own diagonals as seams in the sea.
-    const geometry = new THREE.PlaneGeometry(span, span, 48, 48);
-    geometry.rotateX(-Math.PI / 2);
-    // A deliberately non-square repeat: an even grid lines up into obvious
-    // corrugation at grazing angles, which reads as a texture bug, not water.
-    this.bandTexture.repeat.set(64, 96);
-
-    // The deep body: a bright teal sheet that never fades with distance.
-    this.brineBody = new THREE.Mesh(
-      geometry,
-      new THREE.MeshBasicMaterial({ color: 0x1a8493, transparent: true, opacity: 0.93, depthWrite: false }),
-    );
-    this.brineBody.name = 'brine-body';
-    this.brineBody.renderOrder = 2;
-    this.scene.add(this.brineBody);
-
-    // The banding layer, scrolled every frame, additive so it glows.
-    this.brineBands = new THREE.Mesh(
-      geometry.clone(),
-      new THREE.MeshBasicMaterial({
-        map: this.bandTexture,
-        transparent: true,
-        opacity: 0.5,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    this.brineBands.name = 'brine-bands';
-    this.brineBands.renderOrder = 3;
-    this.scene.add(this.brineBands);
-
-    // The foam edge: a glowing ribbon one block wide wherever water meets rock.
-    // Normal blending: additive foam overlaps itself into flat white plates as
-    // soon as two quads touch, which reads as ice rather than surf.
-    this.foamMaterial = new THREE.MeshBasicMaterial({
-      color: 0xe4fdff,
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    // The halo softens the foam's edge, but additive halos stack: three touching
-    // quads turn a shoreline into a pale sheet. Normal blending keeps it a rim.
-    this.foamOuterMaterial = new THREE.MeshBasicMaterial({
-      color: 0x7fe6ef,
-      transparent: true,
-      opacity: 0.3,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    this.foamMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.foamMaterial);
-    this.foamMesh.name = 'foam-edge';
-    this.foamMesh.renderOrder = 5;
-    this.foamMesh.frustumCulled = false;
-    this.scene.add(this.foamMesh);
-    this.foamOuterMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.foamOuterMaterial);
-    this.foamOuterMesh.name = 'foam-halo';
-    this.foamOuterMesh.renderOrder = 4;
-    this.foamOuterMesh.frustumCulled = false;
-    this.scene.add(this.foamOuterMesh);
-
-    // A ring of brighter water drawn at the shore for the local mine splash.
-    this.splashMaterial = new THREE.MeshBasicMaterial({
-      color: 0xd9ffff,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    this.splashMesh = new THREE.Mesh(new THREE.RingGeometry(0.4, 3.2, 22), this.splashMaterial);
-    this.splashMesh.rotation.x = -Math.PI / 2;
-    this.splashMesh.visible = false;
-    this.splashMesh.renderOrder = 6;
-    this.scene.add(this.splashMesh);
-    this.splashTimer = 0;
+  terrainMaterial() {
+    if (this.terrainMat) return this.terrainMat;
+    const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const tint = this.tint;
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.uTide = tint.uTide;
+      shader.uniforms.uHighWater = tint.uHighWater;
+      shader.uniforms.uStainY = tint.uStainY;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying float vWY;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWY = (modelMatrix * vec4(position, 1.0)).y;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nvarying float vWY;\nuniform float uTide;\nuniform float uHighWater;\nuniform float uStainY[3];',
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          float submerged = 1.0 - smoothstep(uTide - 0.7, uTide + 0.12, vWY);
+          diffuseColor.rgb = mix(diffuseColor.rgb * vec3(0.9, 1.02, 1.02), vec3(0.015, 0.10, 0.115), submerged * 0.86);
+          float wetEdge = 1.0 - smoothstep(0.0, 0.55, abs(vWY - uTide));
+          diffuseColor.rgb += vec3(0.02, 0.075, 0.075) * wetEdge * 0.55;
+          for (int i = 0; i < 3; i++) {
+            float stain = 1.0 - smoothstep(0.0, 0.24, abs(vWY - uStainY[i]));
+            diffuseColor.rgb *= 1.0 - stain * 0.5;
+          }
+          float mark = 1.0 - smoothstep(0.05, 0.3, abs(vWY - uHighWater));
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.015, 0.16, 0.18), mark * 0.9);
+          float markEdge = 1.0 - smoothstep(0.0, 0.06, abs(vWY - uHighWater - 0.32));
+          diffuseColor.rgb += vec3(0.1, 0.42, 0.4) * markEdge;`,
+        );
+    };
+    this.terrainMat = material;
+    return material;
   }
 
-  buildBeacon() {
-    const height = BEACON.beamTop - (BEACON.baseY + 2);
-    const core = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.5, 0.95, height, 16, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0xfffdf0,
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        fog: false,
-      }),
-    );
-    core.position.set(BEACON.x + 0.5, BEACON.baseY + 2 + height / 2, BEACON.z + 0.5);
-    core.name = 'beacon-beam';
-    this.scene.add(core);
-    this.beam = core;
-
-    // A wide, soft sheath around the core so the beam has body at a distance.
-    const sheath = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.5, 2.4, height * 0.98, 16, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0xffe6ac,
-        transparent: true,
-        opacity: 0.16,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        fog: false,
-      }),
-    );
-    sheath.position.copy(core.position);
-    this.scene.add(sheath);
-    this.beamSheath = sheath;
-
-    const halo = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.6, 3.4, height * 0.85, 16, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0xffcf7a,
-        transparent: true,
-        opacity: 0.12,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        fog: false,
-      }),
-    );
-    halo.position.copy(core.position);
-    this.scene.add(halo);
-    this.beamHalo = halo;
-
-    const crownGlow = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.dotTexture,
-        color: 0xfff0c0,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        fog: false,
-      }),
-    );
-    crownGlow.scale.setScalar(13);
-    crownGlow.position.set(BEACON.x + 0.5, BEACON.baseY + 3, BEACON.z + 0.5);
-    this.scene.add(crownGlow);
-    this.crownGlow = crownGlow;
+  buildTerrain() {
+    const count = Math.ceil(this.world.size / CHUNK);
+    for (let cz = 0; cz < count; cz++) {
+      for (let cx = 0; cx < count; cx++) this.rebuildChunk(cx, cz);
+    }
   }
 
-  buildParticles() {
-    const max = 1400;
-    this.particleMax = max;
-    this.particlePositions = new Float32Array(max * 3);
-    this.particleColors = new Float32Array(max * 3);
-    this.particleVelocities = new Float32Array(max * 3);
-    this.particleLife = new Float32Array(max);
-    this.particleCursor = 0;
-    for (let i = 0; i < max; i++) this.particlePositions[i * 3 + 1] = -999;
-
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(this.particlePositions, 3));
-    geometry.setAttribute('color', new THREE.BufferAttribute(this.particleColors, 3));
-    const material = new THREE.PointsMaterial({
-      size: 0.34,
-      map: this.dotTexture,
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.95,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      sizeAttenuation: true,
-    });
-    this.particleSystem = new THREE.Points(geometry, material);
-    this.particleSystem.name = 'quarry-particles';
-    this.particleSystem.frustumCulled = false;
-    this.scene.add(this.particleSystem);
+  /** Rebuild every terrain chunk from the current block grid (used on restart). */
+  rebuildAllTerrain() {
+    const count = Math.ceil(this.world.size / CHUNK);
+    for (let cz = 0; cz < count; cz++) {
+      for (let cx = 0; cx < count; cx++) this.rebuildChunk(cx, cz);
+    }
+    this.updateFoam(this.world, this.waterLevel, true);
   }
 
-  /**
-   * A small blocky diver, shown only in photo mode and staged shots. Without it
-   * a third-person frame has no figure to read scale against the terraces.
-   */
-  buildAvatar() {
-    this.avatar = new THREE.Group();
-    this.avatar.name = 'player-avatar';
-    const legs = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.5, 0.32), new THREE.MeshLambertMaterial({ color: 0x1d2733 }));
-    legs.position.y = 0.25;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.9, 0.4), new THREE.MeshLambertMaterial({ color: 0x51778c }));
-    body.position.y = 0.95;
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.36, 0.36), new THREE.MeshLambertMaterial({ color: 0xe8f5f8 }));
-    head.position.y = 1.56;
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.1, 0.04), new THREE.MeshBasicMaterial({ color: 0x8ff4ff }));
-    visor.position.set(0, 1.58, 0.19);
-    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd27a }));
-    lamp.position.set(0, 1.06, 0.22);
-    const lampGlow = new THREE.Sprite(
-      new THREE.SpriteMaterial({ map: this.dotTexture, color: 0xffc76a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
-    );
-    lampGlow.scale.setScalar(1.7);
-    lampGlow.position.copy(lamp.position);
-    this.avatar.add(legs, body, head, visor, lamp, lampGlow);
-    this.avatar.visible = false;
-    this.scene.add(this.avatar);
-  }
-
-  updateAvatar(position, yaw, visible) {
-    if (!this.avatar) return;
-    this.avatar.visible = visible;
-    if (!visible) return;
-    this.avatar.position.set(position.x, position.y, position.z);
-    this.avatar.rotation.y = yaw;
-  }
-
-  buildPlacementPreview() {
-    // A solid translucent cube, never a wireframe: it has to read at thumbnail size.
-    this.previewMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(1.0, 1.0, 1.0),
-      // Normal blending, not additive: over bright sand an additive ghost
-      // blows out to white and hides the tide behind it.
-      new THREE.MeshBasicMaterial({
-        color: 0x8fe8ff,
-        transparent: true,
-        opacity: 0.2,
-        depthWrite: false,
-      }),
-    );
-    this.previewMesh.visible = false;
-    this.previewMesh.name = 'placement-cube';
-    this.scene.add(this.previewMesh);
-  }
-
-  // -------------------------------------------------------------- world meshes
-
-  buildChunkGeometry(world, cx, cz) {
-    const buckets = new Map();
+  rebuildChunk(cx, cz) {
+    const world = this.world;
+    const size = world.size;
     const x0 = cx * CHUNK;
     const z0 = cz * CHUNK;
-    const stainHeights = STAIN_BANDS.map((b) => b.y);
-    const highWater = HIGH_WATER_BAND.y;
+    const x1 = Math.min(size - 1, x0 + CHUNK - 1);
+    const z1 = Math.min(size - 1, z0 + CHUNK - 1);
+    const positions = [];
+    const normals = [];
+    const colors = [];
 
-    for (let x = x0; x < Math.min(x0 + CHUNK, world.sizeX); x++) {
-      for (let z = z0; z < Math.min(z0 + CHUNK, world.sizeZ); z++) {
-        for (let y = 0; y < world.height; y++) {
+    for (let y = 0; y < world.height; y++) {
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
           const kind = world.get(x, y, z);
-          if (kind === BLOCKS.AIR) continue;
-          const stained = stainHeights.includes(y) || y === highWater;
-          for (const face of FACES) {
-            const nx = x + face.dir[0];
-            const ny = y + face.dir[1];
-            const nz = z + face.dir[2];
-            if (world.get(nx, ny, nz) !== BLOCKS.AIR) continue;
-            let bucket = buckets.get(kind);
-            if (!bucket) {
-              bucket = { pos: [], nor: [], col: [], idx: [] };
-              buckets.set(kind, bucket);
+          if (kind === BLOCK.AIR) continue;
+          const base = this.blockColors.get(kind);
+          for (const face of FACE_TABLE) {
+            if (y === 0 && face.dir[1] === -1) continue;
+            if (world.isSolid(x + face.dir[0], y + face.dir[1], z + face.dir[2])) continue;
+            const jitter = 0.9 + cellNoise(x, y, z) * 0.17;
+            // Horizontal strata: reads as geology and keeps a single palette
+            // from turning the island into one flat colour.
+            const strata = 0.94 + 0.06 * (0.5 + 0.5 * Math.sin(y * 0.85 + 0.4));
+            const shade = face.shade * jitter * strata;
+            const [a, b, c, d] = face.corners;
+            for (const corner of [a, b, c, a, c, d]) {
+              positions.push(x + corner[0], y + corner[1], z + corner[2]);
+              normals.push(face.dir[0], face.dir[1], face.dir[2]);
+              const lower = corner[1] === 0 ? 0.84 : 1;
+              colors.push(base.r * shade * lower, base.g * shade * lower, base.b * shade * lower);
             }
-            const base = bucket.pos.length / 3;
-            const jitter = 0.9 + hash3(x, y, z) * 0.2;
-            const shade = face.shade * jitter;
-            let r = shade;
-            let g = shade;
-            let b = shade;
-            if (face.side && stained) {
-              // The old high-water marks: a dark teal band cut into the cliff.
-              r *= 0.34;
-              g *= 0.52;
-              b *= 0.6;
-            }
-            if (face.dir[1] === 1 && kind !== BLOCKS.SUNCORE) {
-              // Sun-warmed shelf tops read brighter than their sides.
-              r = Math.min(1.15, r * 1.06);
-              g = Math.min(1.15, g * 1.02);
-              b = Math.min(1.15, b * 0.98);
-            }
-            for (const c of face.corners) {
-              bucket.pos.push(x + c[0], y + c[1], z + c[2]);
-              bucket.nor.push(face.dir[0], face.dir[1], face.dir[2]);
-              bucket.col.push(r, g, b);
-            }
-            bucket.idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
           }
         }
       }
     }
-    return buckets;
-  }
 
-  buildChunkMeshes(world, cx, cz) {
     const key = `${cx},${cz}`;
-    const existing = this.chunkMeshes.get(key);
-    if (existing) {
-      this.scene.remove(existing);
-      this.disposeGroup(existing);
-      this.chunkMeshes.delete(key);
+    let mesh = this.chunks.get(key);
+    if (!mesh) {
+      mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.terrainMaterial());
+      mesh.matrixAutoUpdate = false;
+      this.scene.add(mesh);
+      this.chunks.set(key, mesh);
     }
-    const buckets = this.buildChunkGeometry(world, cx, cz);
-    if (buckets.size === 0) return;
-    const group = new THREE.Group();
-    group.name = `chunk-${key}`;
-    for (const [kind, bucket] of buckets) {
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute(bucket.pos, 3));
-      geometry.setAttribute('normal', new THREE.Float32BufferAttribute(bucket.nor, 3));
-      geometry.setAttribute('color', new THREE.Float32BufferAttribute(bucket.col, 3));
-      geometry.setIndex(bucket.idx);
-      geometry.computeBoundingSphere();
-      const mesh = new THREE.Mesh(geometry, this.materials[kind]);
-      mesh.name = `blocks-${BLOCK_STYLE[kind].name}`;
-      group.add(mesh);
-    }
-    this.scene.add(group);
-    this.chunkMeshes.set(key, group);
-  }
-
-  disposeGroup(group) {
-    group.traverse((child) => {
-      if (child.geometry) child.geometry.dispose();
-    });
-  }
-
-  buildWorld(world) {
-    this.world = world;
-    for (const key of [...this.chunkMeshes.keys()]) {
-      const group = this.chunkMeshes.get(key);
-      this.scene.remove(group);
-      this.disposeGroup(group);
-    }
-    this.chunkMeshes.clear();
-    const chunksX = Math.ceil(world.sizeX / CHUNK);
-    const chunksZ = Math.ceil(world.sizeZ / CHUNK);
-    for (let cx = 0; cx < chunksX; cx++) {
-      for (let cz = 0; cz < chunksZ; cz++) this.buildChunkMeshes(world, cx, cz);
-    }
-    this.heightCache = null;
-    this.buildSuncoreGlows(world);
-    this.invalidateHeights();
-    this.updateFoam(world, this.brineUniform.value);
-  }
-
-  buildSuncoreGlows(world) {
-    if (this.suncoreGroup) {
-      this.scene.remove(this.suncoreGroup);
-      this.disposeGroup(this.suncoreGroup);
-    }
-    this.suncoreGroup = new THREE.Group();
-    this.suncoreGroup.name = 'suncore-glows';
-    for (const site of world.sunCoreSites) {
-      const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({
-          map: this.dotTexture,
-          color: 0xffd888,
-          transparent: true,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-          opacity: 0.9,
-        }),
-      );
-      sprite.scale.setScalar(3.4);
-      sprite.position.set(site.x + 0.5, site.y + 0.8, site.z + 0.5);
-      sprite.userData.site = site;
-      this.suncoreGroup.add(sprite);
-    }
-    this.scene.add(this.suncoreGroup);
-  }
-
-  getHeightMap(world) {
-    if (this.heightCache) return this.heightCache;
-    const h = new Int16Array(world.sizeX * world.sizeZ);
-    for (let x = 0; x < world.sizeX; x++) {
-      for (let z = 0; z < world.sizeZ; z++) h[z * world.sizeX + x] = world.heightAt(x, z);
-    }
-    this.heightCache = h;
-    return h;
-  }
-
-  invalidateHeights() {
-    this.heightCache = null;
-    this.foamLevel = null;
-  }
-
-  rebuildDirtyChunks(world) {
-    if (world.dirtyChunks.size === 0) return;
-    const chunksX = Math.ceil(world.sizeX / CHUNK);
-    const chunksZ = Math.ceil(world.sizeZ / CHUNK);
-    const targets = new Set();
-    for (const key of world.dirtyChunks) {
-      const [cx, cz] = key.split(',').map(Number);
-      targets.add(key);
-      // A block on a chunk edge changes its neighbour's visible faces too.
-      for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = cx + ox;
-        const nz = cz + oz;
-        if (nx >= 0 && nz >= 0 && nx < chunksX && nz < chunksZ) targets.add(`${nx},${nz}`);
-      }
-    }
-    for (const key of targets) {
-      const [cx, cz] = key.split(',').map(Number);
-      this.buildChunkMeshes(world, cx, cz);
-    }
-    world.dirtyChunks.clear();
-    this.invalidateHeights();
-  }
-
-  // -------------------------------------------------------------- the tide
-
-  /** Rebuild the glowing ribbon wherever the brine meets rock at this height. */
-  updateFoam(world, level) {
-    if (this.foamLevel !== null && Math.abs(this.foamLevel - level) < 0.045) return;
-    this.foamLevel = level;
-    const heights = this.getHeightMap(world);
-    const inner = { pos: [], idx: [] };
-    const outer = { pos: [], idx: [] };
-    const y = level + 0.06;
-    let cursor = 0;
-    const push = (bucket, x, z, size, lift) => {
-      const half = size / 2;
-      const yy = y + lift;
-      const base = bucket.pos.length / 3;
-      bucket.pos.push(x - half, yy, z - half, x + half, yy, z - half, x - half, yy, z + half, x + half, yy, z + half);
-      bucket.idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
-    };
-    const sx = world.sizeX;
-    const sz = world.sizeZ;
-    for (let x = 0; x < sx; x++) {
-      for (let z = 0; z < sz; z++) {
-        const top = heights[z * sx + x];
-        if (top < 0 || top + 1 >= level) continue;
-        // Foam only where water genuinely meets land, never along the map edge.
-        const dryXp = x + 1 < sx && heights[z * sx + (x + 1)] + 1 >= level;
-        const dryXm = x - 1 >= 0 && heights[z * sx + (x - 1)] + 1 >= level;
-        const dryZp = z + 1 < sz && heights[(z + 1) * sx + x] + 1 >= level;
-        const dryZm = z - 1 >= 0 && heights[(z - 1) * sx + x] + 1 >= level;
-        if (!(dryXp || dryXm || dryZp || dryZm)) continue;
-        push(inner, x + 0.5, z + 0.5, 0.74, 0);
-        push(outer, x + 0.5, z + 0.5, 1.12, -0.02);
-        cursor++;
-      }
-    }
-    this.foamCells = cursor;
-    this.swapFoamGeometry(this.foamMesh, inner);
-    this.swapFoamGeometry(this.foamOuterMesh, outer);
-  }
-
-  swapFoamGeometry(mesh, bucket) {
-    mesh.geometry.dispose();
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(bucket.pos, 3));
-    geometry.setIndex(bucket.idx);
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.computeBoundingSphere();
+    mesh.geometry.dispose();
     mesh.geometry = geometry;
   }
 
-  /** Find the shoreline cell nearest a point, for the mine-causes-spill effect. */
-  nearestShoreCell(world, point, radius) {
-    const heights = this.getHeightMap(world);
-    const sx = world.sizeX;
-    const sz = world.sizeZ;
-    const level = this.brineUniform.value;
-    let best = null;
-    let bestDist = radius * radius;
-    const cx = Math.floor(point.x);
-    const cz = Math.floor(point.z);
-    for (let x = Math.max(0, cx - radius); x < Math.min(sx, cx + radius); x++) {
-      for (let z = Math.max(0, cz - radius); z < Math.min(sz, cz + radius); z++) {
-        const top = heights[z * sx + x];
-        if (top < 0 || top + 1 >= level) continue;
-        const dry = x + 1 < sx && heights[z * sx + (x + 1)] + 1 >= level;
-        if (!dry) continue;
-        const d = (x - point.x) ** 2 + (z - point.z) ** 2;
-        if (d < bestDist) {
-          bestDist = d;
-          best = { x: x + 0.5, y: level, z: z + 0.5 };
+  /** Rebuild the one chunk a mined or placed block belongs to. */
+  rebuildAt(x, y, z) {
+    const cx = Math.floor(x / CHUNK);
+    const cz = Math.floor(z / CHUNK);
+    this.rebuildChunk(cx, cz);
+    const lx = x % CHUNK;
+    const lz = z % CHUNK;
+    if (lx <= 0) this.rebuildChunk(cx - 1, cz);
+    if (lx >= CHUNK - 1) this.rebuildChunk(cx + 1, cz);
+    if (lz <= 0) this.rebuildChunk(cx, cz - 1);
+    if (lz >= CHUNK - 1) this.rebuildChunk(cx, cz + 1);
+  }
+
+  buildRopes() {
+    const points = [];
+    for (const run of this.world.ropeRuns) {
+      for (const [x1, y1, z1, x2, y2, z2] of run) {
+        const segments = 6;
+        for (let i = 0; i < segments; i++) {
+          const t0 = i / segments;
+          const t1 = (i + 1) / segments;
+          const sag0 = Math.sin(t0 * Math.PI) * 0.32;
+          const sag1 = Math.sin(t1 * Math.PI) * 0.32;
+          points.push(x1 + (x2 - x1) * t0, y1 + (y2 - y1) * t0 - sag0, z1 + (z2 - z1) * t0);
+          points.push(x1 + (x2 - x1) * t1, y1 + (y2 - y1) * t1 - sag1, z1 + (z2 - z1) * t1);
         }
       }
     }
-    return best;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+    const material = new THREE.LineBasicMaterial({ color: 0xd9c9a4, transparent: true, opacity: 0.75 });
+    this.scene.add(new THREE.LineSegments(geometry, material));
+  }
+
+  buildWater() {
+    const span = this.world.size + 30;
+    const geometry = new THREE.PlaneGeometry(span, span, 1, 1);
+    const uniforms = {
+      uTime: { value: 0 },
+      uDeep: { value: new THREE.Color(WATER_COLORS.deep) },
+      uShallow: { value: new THREE.Color(WATER_COLORS.shallow) },
+      uFoam: { value: new THREE.Color(WATER_COLORS.foam) },
+    };
+    const material = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+      uniforms,
+      vertexShader: `
+        varying vec3 vWorld;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorld = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uDeep, uShallow, uFoam;
+        varying vec3 vWorld;
+        void main() {
+          float band = sin(vWorld.x * 0.3 + uTime * 0.65)
+                     + sin(vWorld.z * 0.24 - uTime * 0.9)
+                     + sin((vWorld.x + vWorld.z) * 0.11 + uTime * 0.35);
+          float stripes = smoothstep(-0.7, 1.5, band);
+          vec3 col = mix(uDeep, uShallow, 0.1 + stripes * 0.82);
+          float glint = pow(max(0.0, sin(vWorld.x * 0.65 + vWorld.z * 0.5 + uTime * 1.2)), 18.0);
+          col += uFoam * glint * 0.22;
+          gl_FragColor = vec4(col, 0.66 + stripes * 0.16);
+        }
+      `,
+    });
+    this.waterUniforms = uniforms;
+    this.water = new THREE.Mesh(geometry, material);
+    this.water.rotation.x = -Math.PI / 2;
+    this.water.position.set(WORLD.half, TIDE.start, WORLD.half);
+    this.water.renderOrder = 3;
+    this.water.frustumCulled = false;
+    this.scene.add(this.water);
+
+    const foamCore = new THREE.MeshBasicMaterial({
+      color: 0xdcfff6,
+      transparent: true,
+      opacity: 0.96,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const foamGlow = new THREE.MeshBasicMaterial({
+      color: 0x3fe3d2,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.foamCoreMesh = new THREE.Mesh(new THREE.BufferGeometry(), foamCore);
+    this.foamGlowMesh = new THREE.Mesh(new THREE.BufferGeometry(), foamGlow);
+    this.foamCoreMesh.renderOrder = 4;
+    this.foamGlowMesh.renderOrder = 3;
+    this.foamCoreMesh.frustumCulled = false;
+    this.foamGlowMesh.frustumCulled = false;
+    this.scene.add(this.foamGlowMesh, this.foamCoreMesh);
+    this.foamTide = -999;
+    this.updateFoam(this.world, TIDE.start, true);
+  }
+
+  /**
+   * Rebuild the bright foam line exactly where the brine meets land: one thin
+   * vertical strip per shoreline cell edge. This is the loudest thing in the
+   * lowlands and the reason the twist survives a 150-pixel thumbnail.
+   */
+  updateFoam(world, level, force = false) {
+    if (!force && Math.abs(level - this.foamTide) < TIDE.foamRefresh) return;
+    this.foamTide = level;
+    const core = [];
+    const glow = [];
+    const shorePoints = [];
+    const size = world.size;
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (let z = 1; z < size - 1; z++) {
+      for (let x = 1; x < size - 1; x++) {
+        const top = world.heightAt(x, z) + 1;
+        if (top < level - 0.02) continue;
+        for (const [dx, dz] of dirs) {
+          const ntop = world.heightAt(x + dx, z + dz) + 1;
+          if (ntop > level - 0.04) continue;
+          const ex = x + 0.5 + dx * 0.5;
+          const ez = z + 0.5 + dz * 0.5;
+          const ax = dx === 0 ? 0.5 : 0;
+          const az = dz === 0 ? 0.5 : 0;
+          const quad = (y0, y1, out) => {
+            out.push(ex - ax, y0, ez - az, ex + ax, y0, ez + az, ex + ax, y1, ez + az);
+            out.push(ex - ax, y0, ez - az, ex + ax, y1, ez + az, ex - ax, y1, ez - az);
+          };
+          quad(level - 0.06, level + 0.19, core);
+          quad(level - 0.3, level + 0.42, glow);
+          if (dx === 1 || dz === 1) shorePoints.push({ x: ex, y: level + 0.22, z: ez });
+        }
+      }
+    }
+    const build = (positions, mesh) => {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      mesh.geometry.dispose();
+      mesh.geometry = geometry;
+    };
+    build(core, this.foamCoreMesh);
+    build(glow, this.foamGlowMesh);
+    this.shorePoints = shorePoints;
+  }
+
+  buildBeacon() {
+    const { x, z } = BEACON;
+    const baseY = this.world.beacon.groundY ?? BEACON.summitY;
+    const beamGeo = new THREE.CylinderGeometry(0.9, 2.5, 44, 14, 1, true);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xa9d8ff,
+      transparent: true,
+      opacity: 0.17,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.beam = new THREE.Mesh(beamGeo, beamMat);
+    this.beam.position.set(x + 0.5, baseY + 3 + 22, z + 0.5);
+    this.beam.renderOrder = 2;
+    this.scene.add(this.beam);
+
+    const coreGeo = new THREE.CylinderGeometry(0.22, 0.6, 44, 8, 1, true);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xf2fbff,
+      transparent: true,
+      opacity: 0.5,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.beamCore = new THREE.Mesh(coreGeo, coreMat);
+    this.beamCore.position.copy(this.beam.position);
+    this.beamCore.renderOrder = 2;
+    this.scene.add(this.beamCore);
+
+    const orb = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.62, 0),
+      new THREE.MeshBasicMaterial({ color: 0xfff8d8 }),
+    );
+    orb.position.set(x + 0.5, baseY + 3.4, z + 0.5);
+    this.scene.add(orb);
+    this.orb = orb;
+
+    const halo = new THREE.Mesh(
+      new THREE.SphereGeometry(1.5, 12, 10),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe3a6,
+        transparent: true,
+        opacity: 0.3,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    halo.position.copy(orb.position);
+    this.scene.add(halo);
+    this.halo = halo;
+
+    const light = new THREE.PointLight(0xffd9a1, 26, 40, 2);
+    light.position.copy(orb.position);
+    this.scene.add(light);
+  }
+
+  buildSuncoreGlows() {
+    for (const site of this.world.sunCoreSites) {
+      const group = new THREE.Group();
+      const crystal = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.34, 0),
+        new THREE.MeshBasicMaterial({ color: 0xffd271 }),
+      );
+      crystal.position.set(site.x + 0.5, site.y + 0.5, site.z + 0.5);
+      group.add(crystal);
+
+      const ground = this.world.heightAt(site.x, site.z) + 1;
+      const plumeTop = Math.max(ground + 3.2, TIDE.start + 2.4);
+      const count = 14;
+      const positions = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        positions[i * 3] = site.x + 0.5 + (Math.random() - 0.5) * 1.0;
+        positions[i * 3 + 1] = ground + Math.random() * (plumeTop - ground);
+        positions[i * 3 + 2] = site.z + 0.5 + (Math.random() - 0.5) * 1.0;
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const plume = new THREE.Points(
+        geometry,
+        new THREE.PointsMaterial({
+          color: 0xffb849,
+          size: 0.12,
+          transparent: true,
+          opacity: 0.6,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          sizeAttenuation: true,
+        }),
+      );
+      group.add(plume);
+      this.scene.add(group);
+      this.suncoreVisuals.push({ site, group, crystal, plume });
+    }
+  }
+
+  hideSuncore(site) {
+    const visual = this.suncoreVisuals.find((v) => v.site === site || (v.site.index === site.index && v.site.x === site.x));
+    if (visual) visual.group.visible = false;
   }
 
   setTideLevel(level) {
-    this.brineUniform.value = level;
-    this.brineBody.position.y = level;
-    this.brineBands.position.y = level + 0.03;
+    this.waterLevel = level;
+    this.water.position.y = level;
+    this.tint.uTide.value = level;
+    this.updateFoam(this.world, level);
   }
 
-  // -------------------------------------------------------------- effects
-
-  emitParticle(x, y, z, vx, vy, vz, r, g, b, life) {
-    const i = this.particleCursor;
-    this.particleCursor = (this.particleCursor + 1) % this.particleMax;
-    this.particlePositions[i * 3] = x;
-    this.particlePositions[i * 3 + 1] = y;
-    this.particlePositions[i * 3 + 2] = z;
-    this.particleVelocities[i * 3] = vx;
-    this.particleVelocities[i * 3 + 1] = vy;
-    this.particleVelocities[i * 3 + 2] = vz;
-    this.particleColors[i * 3] = r;
-    this.particleColors[i * 3 + 1] = g;
-    this.particleColors[i * 3 + 2] = b;
-    this.particleLife[i] = life;
+  setTideFrozen(frozen) {
+    this.waterUniforms.uTime.value = frozen ? this.waterUniforms.uTime.value : this.time;
   }
 
-  burstBlock(x, y, z, color) {
-    const c = new THREE.Color(color);
-    for (let i = 0; i < 22; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const s = 1.4 + Math.random() * 3.2;
-      this.emitParticle(
-        x + 0.5 + (Math.random() - 0.5) * 0.8,
-        y + 0.5 + Math.random() * 0.6,
-        z + 0.5 + (Math.random() - 0.5) * 0.8,
-        Math.cos(a) * s,
-        1.5 + Math.random() * 3.6,
-        Math.sin(a) * s,
-        c.r, c.g, c.b,
-        0.55 + Math.random() * 0.5,
-      );
-    }
-  }
-
-  burstSplash(point) {
-    for (let i = 0; i < 46; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const s = 1.6 + Math.random() * 5.2;
-      this.emitParticle(
-        point.x + (Math.random() - 0.5) * 1.6,
-        point.y + 0.1,
-        point.z + (Math.random() - 0.5) * 1.6,
-        Math.cos(a) * s,
-        3.4 + Math.random() * 6.5,
-        Math.sin(a) * s,
-        0.75, 1.0, 1.0,
-        0.7 + Math.random() * 0.7,
-      );
-    }
-    this.splashMesh.position.set(point.x, point.y + 0.09, point.z);
-    this.splashMesh.visible = true;
-    this.splashTimer = 0.85;
-  }
-
-  /** Drips falling from the waterline: the brine is chewing at the rock. */
-  dripAtWaterline(world, dt) {
-    if (!this.foamCells) return;
-    const rate = Math.min(6, dt * 34);
-    if (Math.random() > rate) return;
-    const level = this.brineUniform.value;
-    const x = Math.floor(Math.random() * world.sizeX);
-    const z = Math.floor(Math.random() * world.sizeZ);
-    const top = world.heightAt(x, z);
-    if (top < 0 || top + 1 >= level) return;
-    const dryNear = world.heightAt(x + 1, z) + 1 >= level || world.heightAt(x - 1, z) + 1 >= level;
-    if (!dryNear) return;
-    this.emitParticle(
-      x + Math.random(),
-      level + 0.1,
-      z + Math.random(),
-      0,
-      -1.2 - Math.random() * 1.4,
-      0,
-      0.55, 0.92, 1.0,
-      1.4,
-    );
-  }
-
-  updateParticles(dt) {
-    for (let i = 0; i < this.particleMax; i++) {
-      if (this.particleLife[i] <= 0) continue;
-      this.particleLife[i] -= dt;
-      if (this.particleLife[i] <= 0) {
-        this.particlePositions[i * 3 + 1] = -999;
-        continue;
-      }
-      this.particleVelocities[i * 3 + 1] -= 16 * dt;
-      this.particlePositions[i * 3] += this.particleVelocities[i * 3] * dt;
-      this.particlePositions[i * 3 + 1] += this.particleVelocities[i * 3 + 1] * dt;
-      this.particlePositions[i * 3 + 2] += this.particleVelocities[i * 3 + 2] * dt;
-      const fade = Math.min(1, this.particleLife[i] * 2.4);
-      this.particleColors[i * 3] *= 0.998 + fade * 0.001;
-    }
-    const geo = this.particleSystem.geometry;
-    geo.attributes.position.needsUpdate = true;
-    geo.attributes.color.needsUpdate = true;
-    if (this.splashTimer > 0) {
-      this.splashTimer -= dt;
-      const t = Math.max(0, this.splashTimer / 0.85);
-      this.splashMaterial.opacity = t * 0.8;
-      this.splashMesh.scale.setScalar(1 + (1 - t) * 1.9);
-      if (this.splashTimer <= 0) {
-        this.splashMesh.visible = false;
-        this.splashMaterial.opacity = 0;
-      }
-    }
-  }
-
-  setPlacementPreview(target) {
-    if (!target) {
-      this.previewMesh.visible = false;
-      return;
-    }
-    this.previewMesh.visible = true;
-    this.previewMesh.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
-  }
-
-  /**
-   * A vein's glow brightens as the player closes in. It never draws through
-   * rock — a glowing haze over the whole view would hide the tide, which is the
-   * one thing that must stay readable — so the HUD carries the bearing instead.
-   */
-  updateSuncoreProximity(position, radius) {
-    if (!this.suncoreGroup) return;
-    for (const sprite of this.suncoreGroup.children) {
-      const site = sprite.userData.site;
-      if (!site || site.collected) continue;
-      const dx = site.x + 0.5 - position.x;
-      const dy = site.y + 0.5 - position.y;
-      const dz = site.z + 0.5 - position.z;
-      const near = dx * dx + dy * dy + dz * dz < radius * radius;
-      sprite.material.opacity = near ? 0.95 : 0.4;
-      sprite.scale.setScalar(near ? 2.2 : 1.5);
-    }
-  }
-
-  highlightSuncore(site, collected) {
-    if (!this.suncoreGroup) return;
-    this.suncoreGroup.children.forEach((sprite) => {
-      if (sprite.userData.site === site) sprite.visible = !collected;
-    });
-  }
-
-  // -------------------------------------------------------------- frame
-
-  /**
-   * Time of day, water breathing, and the beacon's pulse. Kept cheap: two
-   * texture scrolls and a couple of opacity writes per frame.
-   */
-  animate(dt, elapsed) {
-    this.clockTime = elapsed;
-    this.bandTexture.offset.y = (this.bandTexture.offset.y + dt * 0.045) % 1;
-    this.bandTexture.offset.x = (this.bandTexture.offset.x + dt * 0.012) % 1;
-    const pulse = 0.5 + Math.sin(elapsed * TIDE.foamPulse) * 0.5;
-    this.foamMaterial.opacity = 0.62 + pulse * 0.16;
-    this.foamOuterMaterial.opacity = 0.26 + pulse * 0.12;
-    this.brineBands.material.opacity = 0.06 + pulse * 0.07;
-    const beaconPulse = 0.5 + Math.sin(elapsed * 1.35) * 0.5;
-    this.beam.material.opacity = 0.84 + beaconPulse * 0.16;
-    this.beamSheath.material.opacity = 0.12 + beaconPulse * 0.08;
-    this.crownGlow.scale.setScalar(13 + beaconPulse * 5);
-    this.beaconLight.intensity = 2.1 + beaconPulse * 1.1;
-    this.updateParticles(dt);
-  }
-
-  setSize(width, height) {
+  resize() {
+    const width = this.canvas.clientWidth || window.innerWidth;
+    const height = this.canvas.clientHeight || window.innerHeight;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
   }
 
-  render() {
+  render(dt) {
+    this.time += dt;
+    if (this.sky) this.sky.position.copy(this.camera.position);
+    // A few drips off the nearest ledges keep the drowned rock wet-looking.
+    this.dripClock = (this.dripClock ?? 0) + dt;
+    if (this.dripClock > 0.14 && this.shorePoints && this.shorePoints.length > 0) {
+      this.dripClock = 0;
+      for (let i = 0; i < 3; i++) {
+        const point = this.shorePoints[Math.floor(Math.random() * this.shorePoints.length)];
+        this.effects.drip(point.x, point.y, point.z);
+      }
+    }
+    this.waterUniforms.uTime.value = this.time;
+    this.effects.update(dt);
+    if (this.beam) {
+      this.beam.material.opacity = 0.15 + Math.sin(this.time * 1.7) * 0.03;
+      this.beamCore.material.opacity = 0.44 + Math.sin(this.time * 2.3) * 0.08;
+    }
+    if (this.halo) this.halo.scale.setScalar(1 + Math.sin(this.time * 2.1) * 0.08);
+    for (const visual of this.suncoreVisuals) {
+      if (!visual.group.visible) continue;
+      visual.crystal.rotation.y += dt * 1.4;
+      visual.crystal.rotation.x += dt * 0.7;
+      visual.crystal.position.y = visual.site.y + 0.5 + Math.sin(this.time * 2 + visual.site.index) * 0.06;
+    }
     this.renderer.render(this.scene, this.camera);
-  }
-
-  /** A snapshot of the drawn frame, for the screenshot harness only. */
-  dataUrl() {
-    return this.renderer.domElement.toDataURL('image/jpeg', 0.9);
   }
 }

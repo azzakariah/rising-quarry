@@ -1,351 +1,380 @@
-// The generated world. One seeded island-archipelago at dusk: a stepped mesa
-// with a beacon plinth, three pre-drowned terrace shelves joined by ruined
-// causeways and rope posts, amber lowlands the brine crosses first, two
-// outlying islets, and eight Suncore veins (one of them sunk below the tide).
-// Everything here is deterministic from WORLD.seed, so every screenshot and
-// every run shows the same island.
+// Seeded world generation for The Rising Quarry.
+//
+// The island is carved into three flat terrace treads between cliff risers,
+// each tread ringed with a collapsed causeway and rope posts so the waterline
+// has buildings to cut through. A spiral stair climbs the mesa to the beacon
+// with one three-step gap punched out of it: the summit needs a final block.
+// Eight Suncore veins are buried in the rock, one of them sunk in a basin
+// below the starting tide.
 
-import { WORLD, TERRAIN, SUN, BEACON, BLOCKS } from './config.js';
+import { WORLD, TERRACES, SUMMIT, BEACON, BLOCK } from './config.js';
 
-const { AIR, SAND, MOSS, SLATE, MESA, CAUSEWAY, DRIFTWOOD, SUNCORE } = BLOCKS;
-
-// ---------------------------------------------------------------- noise
-
-/** A tiny deterministic PRNG, so the island is identical on every load. */
-export function makeRng(seed) {
-  let state = seed >>> 0 || 1;
-  return function next() {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function hash2(seed, x, y) {
-  let h = (seed ^ Math.imul(x, 374761393) ^ Math.imul(y, 668265263)) | 0;
+/** Deterministic 32-bit hash of a grid cell, as a float in [0, 1). */
+function hash2(x, z, seed) {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(z | 0, 668265263) ^ Math.imul(seed | 0, 1442695041);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-const smooth = (t) => t * t * (3 - 2 * t);
-
-/** Smooth value noise in [0,1), cheap enough to call per column at load. */
-export function noise2(seed, x, y) {
-  const xi = Math.floor(x);
-  const yi = Math.floor(y);
-  const u = smooth(x - xi);
-  const v = smooth(y - yi);
-  const a = hash2(seed, xi, yi);
-  const b = hash2(seed, xi + 1, yi);
-  const c = hash2(seed, xi, yi + 1);
-  const d = hash2(seed, xi + 1, yi + 1);
-  return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+/** Bilinear value noise over the hash, smoothstepped. */
+function valueNoise(x, z, seed) {
+  const x0 = Math.floor(x);
+  const z0 = Math.floor(z);
+  const fx = x - x0;
+  const fz = z - z0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sz = fz * fz * (3 - 2 * fz);
+  const a = hash2(x0, z0, seed);
+  const b = hash2(x0 + 1, z0, seed);
+  const c = hash2(x0, z0 + 1, seed);
+  const d = hash2(x0 + 1, z0 + 1, seed);
+  const ab = a + (b - a) * sx;
+  const cd = c + (d - c) * sx;
+  return ab + (cd - ab) * sz;
 }
 
-/** Two octaves of noise, centred on zero, for the island's ragged outline. */
-function wobble(seed, x, z) {
-  return (noise2(seed, x * 0.11, z * 0.11) - 0.5) * 5.2 + (noise2(seed + 91, x * 0.35, z * 0.35) - 0.5) * 1.6;
+/** Three octaves of value noise, in [0, 1). */
+function fbm(x, z, seed, octaves = 3) {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += valueNoise(x, z, seed + i * 101) * amp;
+    norm += amp;
+    x *= 2.03;
+    z *= 2.03;
+    amp *= 0.5;
+  }
+  return sum / norm;
 }
 
-// ---------------------------------------------------------------- the world
+/** A small flat islet far enough out to read as open water around it. */
+function isletHeight(x, z) {
+  const islets = [
+    [18, 100, 11, 11],
+    [106, 30, 8, 9],
+    [98, 100, 6, 8],
+  ];
+  let best = -99;
+  for (const [ix, iz, radius, top] of islets) {
+    const d = Math.hypot(x - ix, z - iz);
+    if (d < radius) best = Math.max(best, top - (d / radius) * (d / radius) * 3.5);
+  }
+  return Math.round(best);
+}
 
+/** The height of one column of the archipelago, before ruins are laid on it. */
+function columnHeight(x, z, seed) {
+  const half = WORLD.half;
+  const dx = x + 0.5 - half;
+  const dz = z + 0.5 - half;
+  // An ellipse plus a low-frequency warp gives the rim coves and buttresses.
+  let r = Math.hypot(dx * 0.98, dz * 1.03) + (fbm(x * 0.055, z * 0.055, seed, 3) - 0.5) * 9;
+
+  let h;
+  if (r < SUMMIT.radius) h = SUMMIT.y;
+  else if (r < 11) h = 28 - (r - 5) * (8 / 6);
+  else if (r < 20) h = 20;
+  else if (r < 23) h = 20 - (r - 20) * (7 / 3);
+  else if (r < 33) h = 13;
+  else if (r < 36) h = 13 - (r - 33) * (8 / 3);
+  else if (r < 46) h = 5;
+  else if (r < 49) h = 5 - (r - 46) * (2 / 3);
+  else if (r < 58) h = 3;
+  else if (r < 65) h = 3 - (r - 58) * (5 / 7);
+  else h = -3 - (r - 65) * 0.12;
+
+  h = Math.max(h, isletHeight(x, z));
+  // Rough up treads only so summits and terrace floors still take stairs.
+  if (h > 2) h += (valueNoise(x * 0.33, z * 0.33, seed + 31) - 0.5) * 0.7;
+  return Math.max(0, Math.round(h));
+}
+
+/** The block a column's top course is made of. One colour per terrace band. */
+function surfaceKind(h) {
+  if (h <= 7) return BLOCK.AMBER_SAND;
+  if (h <= 17) return BLOCK.MOSS_STONE;
+  if (h <= 25) return BLOCK.SLATE_ROCK;
+  return BLOCK.CAUSEWAY;
+}
+
+/** The block just under the top course. */
+function subsurfaceKind(h) {
+  if (h >= 18) return BLOCK.SLATE_ROCK;
+  if (h >= 8) return BLOCK.MOSS_STONE;
+  return BLOCK.AMBER_SAND;
+}
+
+/**
+ * The voxel grid. A flat Uint8Array indexable as blocks[x + size*(z + size*y)],
+ * with a cached surface height per column so collisions and staging scenes stay
+ * cheap. Editing a column keeps that cache honest.
+ */
 export class VoxelWorld {
   constructor(seed = WORLD.seed) {
-    this.seed = seed;
-    this.sizeX = WORLD.sizeX;
-    this.sizeZ = WORLD.sizeZ;
+    this.size = WORLD.size;
     this.height = WORLD.height;
-    this.blocks = new Uint8Array(this.sizeX * this.sizeZ * this.height);
+    this.half = WORLD.half;
+    this.seed = seed;
+    this.blocks = new Uint8Array(this.size * this.size * this.height);
+    this.topAt = new Int16Array(this.size * this.size).fill(-1);
     this.sunCoreSites = [];
-    this.dirtyChunks = new Set();
+    this.ropeRuns = [];
+    this.beacon = { ...BEACON };
+    generateQuarryArchipelago(this, seed);
   }
 
   index(x, y, z) {
-    return (y * this.sizeZ + z) * this.sizeX + x;
+    return x + this.size * (z + this.size * y);
   }
 
   inBounds(x, y, z) {
-    return x >= 0 && z >= 0 && x < this.sizeX && z < this.sizeZ && y >= 0 && y < this.height;
+    return x >= 0 && z >= 0 && y >= 0 && x < this.size && z < this.size && y < this.height;
   }
 
   get(x, y, z) {
-    if (x < 0 || z < 0 || x >= this.sizeX || z >= this.sizeZ) return AIR;
-    if (y < 0) return SLATE; // bedrock
-    if (y >= this.height) return AIR;
+    if (x < 0 || z < 0 || y < 0 || x >= this.size || z >= this.size || y >= this.height) return BLOCK.AIR;
     return this.blocks[this.index(x, y, z)];
   }
 
   set(x, y, z, kind) {
-    if (!this.inBounds(x, y, z)) return;
+    if (x < 0 || z < 0 || y < 0 || x >= this.size || z >= this.size || y >= this.height) return;
     this.blocks[this.index(x, y, z)] = kind;
-    this.markDirty(x, z);
+    const col = x + z * this.size;
+    const top = this.topAt[col];
+    if (kind !== BLOCK.AIR) {
+      if (y > top) this.topAt[col] = y;
+    } else if (y === top) {
+      let y2 = y - 1;
+      while (y2 >= 0 && this.blocks[this.index(x, y2, z)] === BLOCK.AIR) y2--;
+      this.topAt[col] = y2;
+    }
   }
 
-  /** Out-of-bounds rock counts as solid so the player can never walk off the mesh. */
   isSolid(x, y, z) {
-    if (x < 0 || z < 0 || x >= this.sizeX || z >= this.sizeZ) return false;
-    if (y < 0) return true;
-    if (y >= this.height) return false;
-    return this.blocks[this.index(x, y, z)] !== AIR;
+    return this.get(x, y, z) !== BLOCK.AIR;
   }
 
-  markDirty(x, z) {
-    const c = WORLD.chunk;
-    this.dirtyChunks.add(`${Math.floor(x / c)},${Math.floor(z / c)}`);
-  }
-
+  /** The topmost solid block in a column, or -1 for open water. */
   heightAt(x, z) {
-    for (let y = this.height - 1; y >= 0; y--) if (this.get(x, y, z) !== AIR) return y;
-    return -1;
+    const ix = Math.floor(x);
+    const iz = Math.floor(z);
+    if (ix < 0 || iz < 0 || ix >= this.size || iz >= this.size) return -1;
+    return this.topAt[ix + iz * this.size];
   }
 
-  /** The first solid block along a ray, with the face normal that was crossed. */
-  raycast(origin, direction, maxDistance) {
-    let x = Math.floor(origin.x);
-    let y = Math.floor(origin.y);
-    let z = Math.floor(origin.z);
-    const stepX = direction.x > 0 ? 1 : -1;
-    const stepY = direction.y > 0 ? 1 : -1;
-    const stepZ = direction.z > 0 ? 1 : -1;
-    const inv = (v) => (v === 0 ? Infinity : Math.abs(1 / v));
-    const tDeltaX = inv(direction.x);
-    const tDeltaY = inv(direction.y);
-    const tDeltaZ = inv(direction.z);
-    let tMaxX = direction.x === 0 ? Infinity : ((direction.x > 0 ? Math.floor(origin.x) + 1 - origin.x : origin.x - Math.floor(origin.x)) * tDeltaX);
-    let tMaxY = direction.y === 0 ? Infinity : ((direction.y > 0 ? Math.floor(origin.y) + 1 - origin.y : origin.y - Math.floor(origin.y)) * tDeltaY);
-    let tMaxZ = direction.z === 0 ? Infinity : ((direction.z > 0 ? Math.floor(origin.z) + 1 - origin.z : origin.z - Math.floor(origin.z)) * tDeltaZ);
-    let normal = { x: 0, y: 0, z: 0 };
-    let travelled = 0;
-    while (travelled <= maxDistance) {
-      if (this.isSolid(x, y, z) && y >= 0) {
-        return { x, y, z, normal, distance: travelled, kind: this.get(x, y, z) };
+  /** Whether an axis-aligned box overlaps any solid block. */
+  boxHits(x, y, z, halfWidth, height) {
+    const x0 = Math.floor(x - halfWidth);
+    const x1 = Math.floor(x + halfWidth);
+    const z0 = Math.floor(z - halfWidth);
+    const z1 = Math.floor(z + halfWidth);
+    const y0 = Math.floor(y + 0.02);
+    const y1 = Math.floor(y + height);
+    for (let bx = x0; bx <= x1; bx++) {
+      for (let bz = z0; bz <= z1; bz++) {
+        for (let by = y0; by <= y1; by++) {
+          if (this.isSolid(bx, by, bz)) return true;
+        }
       }
-      if (tMaxX < tMaxY && tMaxX < tMaxZ) {
-        x += stepX;
-        travelled = tMaxX;
-        tMaxX += tDeltaX;
-        normal = { x: -stepX, y: 0, z: 0 };
-      } else if (tMaxY < tMaxZ) {
-        y += stepY;
-        travelled = tMaxY;
-        tMaxY += tDeltaY;
-        normal = { x: 0, y: -stepY, z: 0 };
-      } else {
-        z += stepZ;
-        travelled = tMaxZ;
-        tMaxZ += tDeltaZ;
-        normal = { x: 0, y: 0, z: -stepZ };
+    }
+    return false;
+  }
+
+  /**
+   * The nearest place where a ledge meets open water within `radius` blocks of
+   * (x, z): the point the brine splashes over when a block is mined nearby.
+   * Returns {x, y, z} or null.
+   */
+  closestShore(x, z, tideLevel, radius = 16) {
+    const cx = Math.floor(x);
+    const cz = Math.floor(z);
+    for (let ring = 1; ring <= radius; ring++) {
+      let best = null;
+      let bestDist = Infinity;
+      for (let dz = -ring; dz <= ring; dz++) {
+        for (let dx = -ring; dx <= ring; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
+          const bx = cx + dx;
+          const bz = cz + dz;
+          const h = this.heightAt(bx, bz);
+          if (h < tideLevel - 0.4) continue;
+          const wet = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ox, oz]) => this.heightAt(bx + ox, bz + oz) < tideLevel - 0.2);
+          if (!wet) continue;
+          const dist = dx * dx + dz * dz;
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = { x: bx + 0.5, y: tideLevel, z: bz + 0.5 };
+          }
+        }
       }
+      if (best) return best;
     }
     return null;
   }
 }
 
-// ---------------------------------------------------------------- generation
-
-/** Which block a shelf's walking surface is made of: strata by altitude. */
-function surfaceKindFor(top) {
-  if (top >= 22) return MESA;
-  if (top >= 17) return SLATE;
-  if (top >= 12) return MOSS;
-  return SAND;
+/** Lay the collapsed causeway rings and their rope posts on each tread. */
+function buildRuinedTerraces(world) {
+  const { half, seed } = world;
+  world.ropeRuns = [];
+  TERRACES.forEach((band, bandIndex) => {
+    const radius = (band.inner + band.outer) * 0.5;
+    const steps = Math.round(radius * 2 * Math.PI * 0.85);
+    const run = [];
+    let lastPost = null;
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const x = Math.round(half + Math.cos(a) * radius);
+      const z = Math.round(half + Math.sin(a) * radius);
+      const ground = world.heightAt(x, z);
+      const broken = hash2(i, bandIndex * 37 + 5, seed);
+      if (ground < 2 || broken < 0.26) {
+        lastPost = null;
+        continue;
+      }
+      const y = Math.max(ground + 1, band.floorY + 1);
+      world.set(x, y, z, BLOCK.CAUSEWAY);
+      if (broken > 0.88) world.set(x, y + 1, z, BLOCK.CAUSEWAY);
+      if (i % 7 === 0) {
+        const px = Math.round(half + Math.cos(a) * (radius + 1.4));
+        const pz = Math.round(half + Math.sin(a) * (radius + 1.4));
+        const pg = world.heightAt(px, pz);
+        if (pg < 2) {
+          lastPost = null;
+          continue;
+        }
+        world.set(px, pg + 1, pz, BLOCK.ROPE_POST);
+        world.set(px, pg + 2, pz, BLOCK.ROPE_POST);
+        if (lastPost) {
+          run.push([lastPost[0], lastPost[1], lastPost[2], px + 0.5, pg + 2.55, pz + 0.5]);
+        }
+        lastPost = [px + 0.5, pg + 2.55, pz + 0.5];
+      }
+    }
+    if (run.length > 0) world.ropeRuns.push(run);
+  });
 }
 
-/** The shelf height for a point, from the island's stepped radius bands. */
-function shelfTop(world, x, z) {
-  const dx = x - TERRAIN.centerX;
-  const dz = z - TERRAIN.centerZ;
-  let radius = Math.sqrt(dx * dx + dz * dz) + wobble(world.seed, x, z);
-  for (const shelf of TERRAIN.shelves) {
-    if (radius < shelf.radius) return shelf.top;
-  }
-  // Outside the last shelf: a shallow reef that drops to the sea floor.
-  const over = Math.max(0, radius - TERRAIN.shelves[TERRAIN.shelves.length - 1].radius);
-  return Math.max(TERRAIN.seaFloor, Math.round(6 - over * 0.55));
-}
-
-function pickIsletTop(x, z) {
-  for (const islet of TERRAIN.islets) {
-    const dx = x - islet.x;
-    const dz = z - islet.z;
-    const d = Math.sqrt(dx * dx + dz * dz);
-    if (d < islet.radius) return Math.round(islet.top + (islet.radius - d) * 0.22);
-  }
-  return null;
-}
-
-function fillColumn(world, x, z, top) {
-  const surface = surfaceKindFor(top);
-  for (let y = 0; y <= top; y++) {
-    let kind;
-    if (y > top - 3) kind = surface;
-    else kind = y > 3 ? SLATE : CAUSEWAY;
-    world.blocks[world.index(x, y, z)] = kind;
-  }
-}
-
-/** A ruined walkway that lies ON the ground, so nothing floats over the brine. */
-function layCauseway(world, x0, z0, x1, z1, rng, gapChance = 0.26) {
-  const dx = x1 - x0;
-  const dz = z1 - z0;
-  const steps = Math.max(Math.abs(dx), Math.abs(dz)) * 2;
-  let postClock = 0;
+/** Set a run of steps from one tread to the next, clearing headroom over each. */
+function layAscendingStair(world, angle, r0, r1, y0, y1, steps) {
+  const { half } = world;
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
-    const x = Math.round(x0 + dx * t);
-    const z = Math.round(z0 + dz * t);
-    if (x < 1 || z < 1 || x >= world.sizeX - 1 || z >= world.sizeZ - 1) continue;
-    if (rng() < gapChance) {
-      postClock = 0;
-      continue;
-    }
+    const a = angle + t * 0.5;
+    const r = r0 + (r1 - r0) * t;
+    const x = Math.round(half + Math.cos(a) * r);
+    const z = Math.round(half + Math.sin(a) * r);
+    const y = Math.round(y0 + (y1 - y0) * t);
+    for (let dy = 1; dy <= 3; dy++) world.set(x, y + dy, z, BLOCK.AIR);
+    world.set(x, y, z, BLOCK.CAUSEWAY);
+    world.set(x, y - 1, z, world.get(x, y - 1, z) || BLOCK.SLATE_ROCK);
+  }
+}
+
+/** The spiral stair to the summit, with one three-step gap to build over. */
+function carveSummitStair(world) {
+  const { half } = world;
+  const steps = 44;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const a = -Math.PI * 0.55 + t * 4.9;
+    const r = 17.5 - t * 13.4;
+    const x = Math.round(half + Math.cos(a) * r);
+    const z = Math.round(half + Math.sin(a) * r);
+    const y = Math.round(21 + t * 7);
+    for (let dy = 1; dy <= 3; dy++) world.set(x, y + dy, z, BLOCK.AIR);
+    // The gap: three consecutive steps knocked out near the top, so the last
+    // climb costs a placed block (or a final mine) at the beacon.
+    const inGap = i >= 29 && i <= 31;
+    world.set(x, y, z, inGap ? BLOCK.AIR : BLOCK.CAUSEWAY);
+  }
+}
+
+/** Bury seven Suncore veins in the rock and sink the eighth in a brine basin. */
+function burySuncores(world) {
+  const { half, seed } = world;
+  const plans = [
+    { angle: 1.55, radius: 29, depth: 4 },
+    { angle: 3.45, radius: 26, depth: 3 },
+    { angle: 5.5, radius: 30, depth: 5 },
+    { angle: 0.85, radius: 16, depth: 3 },
+    { angle: 3.95, radius: 17, depth: 4 },
+    { angle: 2.95, radius: 8, depth: 2 },
+    { angle: 4.85, radius: 6.5, depth: 3 },
+  ];
+  plans.forEach((plan, i) => {
+    const x = Math.round(half + Math.cos(plan.angle) * plan.radius);
+    const z = Math.round(half + Math.sin(plan.angle) * plan.radius);
     const ground = world.heightAt(x, z);
-    if (ground < 1) continue;
-    const y = ground + 1;
-    if (world.get(x, y, z) === AIR) world.set(x, y, z, CAUSEWAY);
-    // A pale rope post every few blocks, two high, leaning on nothing.
-    postClock++;
-    if (postClock % 5 === 0 && world.get(x, y + 1, z) === AIR) {
-      world.set(x, y + 1, z, DRIFTWOOD);
-      if (rng() < 0.45) world.set(x, y + 2, z, DRIFTWOOD);
+    const y = Math.max(2, ground - plan.depth);
+    world.set(x, y, z, BLOCK.SUNCORE);
+    world.sunCoreSites.push({ x, y, z, index: i, drowned: false });
+  });
+
+  // The drowned vein: an open shaft through the first tread, then a tunnel east
+  // under solid rock into a flooded chamber. You cannot reach it from above;
+  // you have to dive, swim the tunnel, mine, and swim out on one breath.
+  const bx = half + 40;
+  const bz = half;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let y = 2; y <= 6; y++) world.set(bx + dx, y, bz + dz, BLOCK.AIR);
     }
   }
+  for (let x = bx; x <= bx + 5; x++) {
+    for (let y = 3; y <= 4; y++) {
+      for (let dz = -1; dz <= 1; dz++) world.set(x, y, bz + dz, BLOCK.AIR);
+    }
+  }
+  for (let dx = 4; dx <= 6; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let y = 2; y <= 4; y++) world.set(bx + dx, y, bz + dz, BLOCK.AIR);
+    }
+  }
+  world.set(bx + 5, 2, bz, BLOCK.SUNCORE);
+  world.sunCoreSites.push({ x: bx + 5, y: 2, z: bz, index: 7, drowned: true });
 }
 
-/** The terraces' ruins: radial spokes of old causeway across every shelf. */
-function layTerraceRuins(world, rng) {
-  const spokes = [0.3, 1.9, 3.5, 5.0];
-  for (const height of TERRAIN.terraceHeights) {
-    const shelf = TERRAIN.shelves.find((s) => s.top === height);
-    if (!shelf) continue;
-    for (const angle of spokes) {
-      const inner = (shelf.radius - 7) * 0.9;
-      const outer = shelf.radius - 1;
-      const x0 = TERRAIN.centerX + Math.cos(angle) * inner;
-      const z0 = TERRAIN.centerZ + Math.sin(angle) * inner;
-      const x1 = TERRAIN.centerX + Math.cos(angle) * outer;
-      const z1 = TERRAIN.centerZ + Math.sin(angle) * outer;
-      layCauseway(world, x0, z0, x1, z1, rng, 0.3);
+/** The beacon plinth on the summit: a two-block dais 5x5, cleared above. */
+function buildBeacon(world) {
+  const { x, z } = world.beacon;
+  const ground = world.heightAt(x, z);
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dz = -2; dz <= 2; dz++) {
+      world.set(x + dx, ground, z + dz, BLOCK.BEACON_STONE);
+      for (let h = 1; h <= 4; h++) world.set(x + dx, ground + h, z + dz, BLOCK.AIR);
     }
   }
-  // Two long ruined causeways running out across the lowland toward the islets.
-  layCauseway(world, 40, 56, 24, 32, rng, 0.34);
-  layCauseway(world, 50, 52, 72, 66, rng, 0.34);
+  // One course high, so the dais is a step the player can jump onto rather
+  // than a two-block wall that would need a placed block after the win is due.
+  world.set(x, ground + 1, z, BLOCK.BEACON_STONE);
+  world.beacon.groundY = ground;
 }
 
-/** Carve the Suncore veins: exposed in cliff faces, buried in the rock, one drowned. */
-function seedSuncoreVeins(world, rng) {
-  const sites = [];
-  const playable = TERRAIN.shelves.filter((s) => s.top >= 9);
-  // Four veins buried a few blocks under the shelves, spread around the island.
-  const buriedAngles = [0.9, 2.5, 4.0, 5.6];
-  for (const angle of buriedAngles) {
-    const shelf = playable[Math.floor(rng() * playable.length)];
-    const radius = shelf.radius * (0.55 + rng() * 0.3);
-    const x = Math.round(TERRAIN.centerX + Math.cos(angle) * radius);
-    const z = Math.round(TERRAIN.centerZ + Math.sin(angle) * radius);
-    const top = world.heightAt(x, z);
-    if (top < 3) continue;
-    const depth = SUN.veinDepthMin + Math.floor(rng() * (SUN.veinDepthMax - SUN.veinDepthMin + 1));
-    const y = Math.max(2, top - depth);
-    world.set(x, y, z, SUNCORE);
-    world.set(x, y + 1, z, SUNCORE);
-    sites.push({ x, y, z, drowned: false, collected: false });
-  }
-  // Three veins exposed on cliff faces, so they glow from a distance.
-  const faceAngles = [1.2, 3.4, 4.9];
-  for (const angle of faceAngles) {
-    let placed = false;
-    for (let attempt = 0; attempt < 40 && !placed; attempt++) {
-      const radius = 16 + rng() * 20;
-      const a = angle + (rng() - 0.5) * 0.9;
-      const x = Math.round(TERRAIN.centerX + Math.cos(a) * radius);
-      const z = Math.round(TERRAIN.centerZ + Math.sin(a) * radius);
-      const top = world.heightAt(x, z);
-      if (top < 6) continue;
-      // A cliff face looks like a column far taller than its neighbour.
-      const neighbour = world.heightAt(x + 1, z);
-      if (top - neighbour < 2) continue;
-      const y = top - 1 - Math.floor(rng() * 2);
-      if (y < 3) continue;
-      world.set(x, y, z, SUNCORE);
-      sites.push({ x, y, z, drowned: false, collected: false });
-      placed = true;
-    }
-  }
-  // The drowned vein: one block, low in the amber sand under the waterline, so
-  // digging it out means working a shaft that is already full of brine.
-  const d = SUN.drownedVein;
-  world.set(d.x, d.y, d.z, SUNCORE);
-  sites.push({ x: d.x, y: d.y, z: d.z, drowned: true, collected: false });
-
-  // Keep the count exact: if the cliff pass dropped one, bury a spare.
-  let guard = 0;
-  while (sites.length < SUN.count && guard++ < 60) {
-    const angle = rng() * Math.PI * 2;
-    const radius = 10 + rng() * 26;
-    const x = Math.round(TERRAIN.centerX + Math.cos(angle) * radius);
-    const z = Math.round(TERRAIN.centerZ + Math.sin(angle) * radius);
-    const top = world.heightAt(x, z);
-    if (top < 6) continue;
-    const y = Math.max(2, top - (3 + Math.floor(rng() * 4)));
-    world.set(x, y, z, SUNCORE);
-    sites.push({ x, y, z, drowned: false, collected: false });
-  }
-  world.sunCoreSites = sites;
-}
-
-/** The beacon's plinth: a small stepped pillar on the mesa crown. */
-function raiseBeaconPlinth(world) {
-  const { x, z, baseY } = BEACON;
-  for (let ox = -1; ox <= 1; ox++) {
-    for (let oz = -1; oz <= 1; oz++) {
-      world.set(x + ox, baseY, z + oz, MESA);
-      world.set(x + ox, baseY + 1, z + oz, MESA);
-    }
-  }
-  for (let ox = -1; ox <= 1; ox++) {
-    for (let oz = -1; oz <= 1; oz++) {
-      if (Math.abs(ox) === 1 && Math.abs(oz) === 1) continue;
-      if (ox === 0 && oz === 0) {
-        world.set(x, baseY + 2, z, SUNCORE);
-      } else {
-        world.set(x + ox, baseY + 2, z + oz, CAUSEWAY);
-      }
-    }
-  }
-}
-
-/**
- * Build the island. The order matters: shape first, strata, then ruins, the
- * beacon, and the veins last so nothing overwrites them.
- */
-export function generateQuarryArchipelago(seed = WORLD.seed) {
-  const world = new VoxelWorld(seed);
-  const rng = makeRng(seed);
-
-  for (let x = 0; x < world.sizeX; x++) {
-    for (let z = 0; z < world.sizeZ; z++) {
-      const islet = pickIsletTop(x, z);
-      const top = islet !== null ? islet : shelfTop(world, x, z);
-      if (top < TERRAIN.seaFloor) continue;
-      fillColumn(world, x, z, top);
-      if (islet === null) {
-        // Ragged sand skirt right at the water's edge.
-        if (top <= TERRAIN.shelves[TERRAIN.shelves.length - 1].top) {
-          for (let y = top + 1; y <= top + 1; y++) {
-            if (noise2(seed + 7, x * 0.4, z * 0.4) > 0.72 && world.get(x, y, z) === AIR) world.set(x, y, z, SAND);
-          }
-        }
+/** Build the fixed island. Same seed, same island, every run and every shot. */
+export function generateQuarryArchipelago(world, seed = WORLD.seed) {
+  const size = world.size;
+  for (let z = 0; z < size; z++) {
+    for (let x = 0; x < size; x++) {
+      const h = columnHeight(x, z, seed);
+      const surface = surfaceKind(h);
+      const sub = subsurfaceKind(h);
+      for (let y = 0; y <= h; y++) {
+        let kind;
+        if (y === h) kind = surface;
+        else if (y > h - 4) kind = sub;
+        else kind = h > 1 ? BLOCK.SLATE_ROCK : BLOCK.BASALT;
+        world.set(x, y, z, kind);
       }
     }
   }
 
-  layTerraceRuins(world, rng);
-  raiseBeaconPlinth(world);
-  seedSuncoreVeins(world, rng);
-  world.dirtyChunks.clear();
+  buildRuinedTerraces(world);
+  layAscendingStair(world, 0.35, 37, 24, 5, 13, 11);
+  layAscendingStair(world, 3.55, 34, 21, 13, 21, 11);
+  carveSummitStair(world);
+  burySuncores(world);
+  buildBeacon(world);
   return world;
 }

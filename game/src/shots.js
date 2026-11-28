@@ -1,15 +1,12 @@
-// Reproducible screenshot scenes: ?shot=cover|mine|build|end&seed=N. Each one
-// sets up a state the game can really reach (a tide height, a Suncore count, a
-// built ramp, a player standing somewhere) and then holds the camera still, so
-// every tile on the contact sheet is a true render of this game's own code.
+// Reproducible screenshot scenes: ?shot=cover|mine|build|end&seed=N. Each scene
+// puts the game into a state a real run could reach — a tide height, a Suncore
+// tally, a ramp the player built — aims the camera by hand and raises
+// window.__shotReady once the frame settles. Same fixed seed for every tile, so
+// the contact sheet tells one story.
 
 import * as THREE from '../vendor/three.module.min.js';
-import { TIDE, SUN, BEACON, BLOCKS } from './config.js';
+import { BLOCK } from './config.js';
 
-const CAUSEWAY_KIND = BLOCKS.CAUSEWAY;
-const MESA_KIND = BLOCKS.MESA;
-
-/** Point the camera by hand; staged scenes never let the controls overwrite it. */
 function look(session, position, target) {
   const camera = session.renderer.camera;
   camera.position.set(position[0], position[1], position[2]);
@@ -21,192 +18,130 @@ function enterStage(session) {
   session.paused = true;
   session.controls.enabled = false;
   session.controls.photoMode = false;
+  session.photoActive = false;
   session.hud.showTitle(false);
   session.hud.setVisible(true);
   session.hud.hideResult();
+  session.hud.setClock(164);
+  session.score = 1236;
+  session.hud.setScore(1236);
 }
 
 function setTide(session, level) {
   session.tide.level = level;
   session.tide.peak = Math.max(session.tide.peak, level);
   session.renderer.setTideLevel(level);
-  session.renderer.updateFoam(session.world, level);
+  session.renderer.updateFoam(session.world, level, true);
+  session.hud.setTide(level);
 }
 
-function placePlayer(session, x, z) {
-  const top = session.world.heightAt(Math.floor(x), Math.floor(z));
-  session.controls.position.set(x, top + 1.04, z);
-  session.controls.velocity.set(0, 0, 0);
-}
-
-/**
- * A line of masonry climbing the slope: the route a player actually builds.
- * `gaps` punches out stretches of it so an older one reads as ruined.
- */
-function raiseSteppedRamp(world, x0, z0, x1, z1, baseY, rise, options = {}) {
-  const { width = 1, gaps = 0 } = options;
-  // 'ground' starts the stair on the slope it is built against, never floating.
-  const startY = baseY === 'ground' ? world.heightAt(Math.round(x0), Math.round(z0)) + 1 : baseY;
-  const steps = Math.max(2, Math.round(Math.hypot(x1 - x0, z1 - z0) * 1.4));
+/** Lay a stepped causeway the way a player would, then re-mesh the island. */
+function raiseSteppedRamp(session, x0, z0, x1, z1, y0, y1, width = 2) {
+  const world = session.world;
+  const steps = Math.max(4, Math.round(Math.hypot(x1 - x0, z1 - z0) * 1.4));
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
-    if (gaps > 0 && Math.floor(t * steps) % gaps === 0) continue;
     const x = Math.round(x0 + (x1 - x0) * t);
     const z = Math.round(z0 + (z1 - z0) * t);
-    const y = startY + Math.floor(t * rise + 0.001);
-    for (let w = 0; w < width; w++) world.set(x + w, y, z, CAUSEWAY_KIND);
-    if (i % 4 === 0) world.set(x, y + 1, z, BLOCKS.DRIFTWOOD);
-  }
-}
-
-/**
- * A solid stone stair: the wedge a player actually raises when a slope is too
- * steep to walk. It is filled down to the ground, so its drowned lower steps
- * and its dry top both read as one structure cut by the tide.
- */
-function raiseStoneStair(world, x, z0, z1, yStart, yEnd, width) {
-  const steps = Math.abs(z1 - z0);
-  const floors = [];
-  for (let i = 0; i <= steps; i++) {
-    const z = Math.round(z0 + ((z1 - z0) * i) / steps);
-    floors.push(world.heightAt(x, z));
-  }
-  for (let i = 0; i <= steps; i++) {
-    const z = Math.round(z0 + ((z1 - z0) * i) / steps);
-    const top = Math.round(yStart + ((yEnd - yStart) * i) / steps);
-    const floor = Math.max(0, floors[i]);
-    for (let y = floor + 1; y <= top; y++) {
-      for (let w = 0; w < width; w++) world.set(x + w, y, z, CAUSEWAY_KIND);
+    const y = Math.round(y0 + (y1 - y0) * t);
+    for (let w = 0; w < width; w++) {
+      world.set(x + w, y, z, BLOCK.CAUSEWAY);
+      world.set(x + w, y + 1, z, BLOCK.AIR);
+      world.set(x + w, y + 2, z, BLOCK.AIR);
     }
   }
+  session.renderer.rebuildAllTerrain();
 }
 
-/** A broken, low causeway: the route that drowned, for comparison. */
-function raiseDrownedRuin(world, x, z0, z1) {
-  for (let z = Math.min(z0, z1); z <= Math.max(z0, z1); z++) {
-    if (z % 4 === 1) continue; // gaps
-    const floor = world.heightAt(x, z);
-    if (floor < 1) continue;
-    world.set(x, floor + 1, z, CAUSEWAY_KIND);
-    if (z % 8 === 0) world.set(x, floor + 2, z, BLOCKS.DRIFTWOOD);
-  }
-}
-
-/** A small lookout platform at the top of that route. */
-function raisePlatform(world, cx, cy, cz, radius) {
-  for (let dx = -radius; dx <= radius; dx++) {
-    for (let dz = -radius; dz <= radius; dz++) {
-      world.set(cx + dx, cy, cz + dz, MESA_KIND);
+/** A dry lookout platform at the top of a built ramp. */
+function raisePlatform(session, x, z, y, size = 3) {
+  const world = session.world;
+  for (let dx = 0; dx < size; dx++) {
+    for (let dz = 0; dz < size; dz++) {
+      world.set(x + dx, y, z + dz, BLOCK.CAUSEWAY);
+      world.set(x + dx, y + 1, z + dz, BLOCK.AIR);
+      world.set(x + dx, y + 2, z + dz, BLOCK.AIR);
     }
   }
-  for (const [dx, dz] of [[-radius, -radius], [radius, -radius], [-radius, radius], [radius, radius]]) {
-    world.set(cx + dx, cy + 1, cz + dz, BLOCKS.DRIFTWOOD);
-  }
+  world.set(x + 1, y + 1, z + 1, BLOCK.ROPE_POST);
+  session.renderer.rebuildAllTerrain();
 }
 
-const SCENES = {
-  // Title card: the island at dusk with the brine already on the move behind it.
-  start(session) {
-    session.state = 'title';
-    session.hud.showTitle(true);
-    session.hud.setVisible(false);
-    setTide(session, 11.8);
-    look(session, [86, 30, 88], [16, 15, 44]);
+const STAGES = {
+  spawn(session) {
+    setTide(session, 5.4);
+    look(session, [64.5, 15.5, 90.5], [64.5, 22, 64.5]);
+    session.hud.setSuncore(session.objective.collected, 8);
   },
 
-  // 1-cover: low at the waterline, looking up the terraces at the beacon.
   cover(session) {
-    enterStage(session);
-    setTide(session, 8.6);
-    session.objective.collected = 2;
-    placePlayer(session, 46, 78);
-    session.controls.yaw = Math.PI * 1.04;
-    session.updateHud(0);
-    look(session, [44, 9.15, 84], [44, 13.5, 52]);
+    setTide(session, 9.6);
+    look(session, [88, 10.8, 116], [64, 18, 64]);
+    session.hud.setSuncore(2, 8);
+    session.hud.setAltitude(14);
+    session.renderer.effects.ring(76, 9.6, 96, 0xbafff2);
   },
 
-  // 2-mine: first person. A block comes out of the ledge and the sea spills in.
   mine(session) {
-    enterStage(session);
-    session.avatarVisible = false;
-    setTide(session, 7.8);
-    session.objective.collected = 3;
-    placePlayer(session, 48, 80);
-    // Cut a basin out of the waterline shelf: the brine fills it immediately.
-    for (let x = 43; x <= 46; x++) {
-      for (let z = 74; z <= 76; z++) {
-        session.world.set(x, 8, z, BLOCKS.AIR);
-        session.world.set(x, 7, z, BLOCKS.AIR);
-      }
+    setTide(session, 6.1);
+    // Break the ledge at the waterline itself, so the notch and the spill are
+    // both in frame over the amber terrace showing through the shallows.
+    const x = 64;
+    const z = 97;
+    for (let y = 6; y <= 7; y++) {
+      session.world.set(x, y, z, BLOCK.AIR);
+      session.world.set(x + 1, y, z, BLOCK.AIR);
     }
-    session.renderer.rebuildDirtyChunks(session.world);
-    session.renderer.invalidateHeights();
-    session.updateHud(0);
-    session.hud.notifyTideLift(0.1);
-    look(session, [49.5, 11.2, 83], [44.5, 7.9, 74.5]);
-    let burstFrame = 0;
-    session.stagedTick = () => {
-      if (burstFrame++ % 3 !== 0) return;
-      session.renderer.burstBlock(45, 8, 70, 0xd8a04c);
-      session.renderer.burstSplash({ x: 44.5, y: 7.8, z: 73.5 });
-    };
+    session.renderer.rebuildAt(x, 6, z);
+    session.renderer.effects.burst(x + 0.8, 6.9, z + 0.6, 0xdcc79c, 30, 4.4);
+    session.renderer.effects.burst(x + 0.8, 6.4, z + 0.6, 0x6d9689, 16, 3.2);
+    session.renderer.effects.splash(x + 0.8, 6.1, z + 1.1, 30);
+    session.renderer.effects.ring(x + 0.8, 6.1, z + 2.2, 0xd7fff6);
+    session.renderer.setTideLevel(6.1);
+    look(session, [60.5, 9.4, 114], [65, 7.2, 98]);
+    session.hud.setSuncore(4, 8);
+    session.hud.setTide(6.1);
+    session.hud.showTideNotice(0.06, 120000);
   },
 
-  // 3-build: the drowned old ramp on the left, the new stepped route on the right.
   build(session) {
-    enterStage(session);
-    setTide(session, 12.7);
-    session.objective.collected = 5;
-    // The route that drowned: a broken causeway lying on the slope to the left.
-    raiseDrownedRuin(session.world, 56, 66, 82);
-    // The route that wins: one solid stair from the drowned shelf to a dry top.
-    raiseStoneStair(session.world, 47, 82, 66, 9, 20, 3);
-    raisePlatform(session.world, 48, 21, 66, 1);
-    session.renderer.rebuildDirtyChunks(session.world);
-    session.renderer.invalidateHeights();
-    placePlayer(session, 48, 66);
-    session.controls.yaw = Math.PI * 1.25;
-    session.updateHud(0);
-    look(session, [55, 17.5, 90], [49.5, 13.5, 75]);
+    setTide(session, 14.8);
+    // The route upward: a new stair from the drowned causeway to a dry lookout.
+    raiseSteppedRamp(session, 80, 94, 70, 79, 14, 21, 2);
+    raisePlatform(session, 69, 76, 22, 3);
+    look(session, [88, 25, 101], [64, 16, 80]);
+    session.hud.setSuncore(6, 8);
+    session.hud.setAltitude(22);
+    session.renderer.effects.ring(78, 14.8, 96, 0x9fffe6);
   },
 
-  // 4-win: the beacon answers, the whole archipelago is under, the band reads out.
   end(session) {
-    enterStage(session);
-    setTide(session, 17.4);
-    session.objective.collected = SUN.count;
+    setTide(session, 26.5);
+    session.objective.collected = 8;
     session.objective.summitActions = 1;
-    session.elapsed = 252;
-    placePlayer(session, 44.5, 47.5);
-    session.hud.setVisible(false);
-    session.hud.showRunResult({
-      outcome: 'win',
-      collected: SUN.count,
-      elapsed: session.elapsed,
-      score: session.objective.computeScore(session.elapsed),
-      onRestart: () => session.startRun(),
-    });
-    look(session, [35, 31, 24], [46, 26.5, 47]);
+    session.tide.firstCore = true;
+    session.renderer.updateFoam(session.world, 26.5, true);
+    look(session, [72.5, 35.5, 78.5], [64.5, 30.2, 64.5]);
+    session.hud.setSuncore(8, 8);
+    session.hud.setClock(252);
+    session.hud.setScore(2648);
+    session.hud.showVictorySummary({ collected: 8, total: 8, elapsed: 252, score: 2648 });
   },
 };
 
-/** Called from main.js. Returns the staged shot's name, or null for a real run. */
+/** Stage the scene named by ?shot=, or return null to play normally. */
 export function stageFromQuery(session) {
   const params = new URLSearchParams(window.location.search);
-  const shot = params.get('shot');
-  if (!shot || !SCENES[shot]) return null;
-  window.__shotReady = false;
-  session.stagedTick = null;
-
-  const run = SCENES[shot];
+  const name = params.get('shot');
+  if (!name || !STAGES[name]) return null;
+  enterStage(session);
+  STAGES[name](session);
   let frames = 0;
   const settle = () => {
-    frames += 1;
-    if (frames === 2) run(session);
-    if (session.stagedTick) session.stagedTick();
-    if (frames < 12) requestAnimationFrame(settle);
-    else window.__shotReady = true;
+    frames++;
+    if (frames >= 5) window.__shotReady = true;
+    else requestAnimationFrame(settle);
   };
   requestAnimationFrame(settle);
-  return shot;
+  return name;
 }

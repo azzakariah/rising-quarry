@@ -1,18 +1,19 @@
-// Boot: build the fixed island, start the session, then hand the camera to a
-// staged scene when ?shot= is present so the screenshot pass is reproducible.
+// Boot: build the fixed island, hand the camera to a staged scene when ?shot=
+// is present (so the screenshot pass is reproducible), and otherwise raise the
+// title card. The session is exposed as window.__quarry for the dev probes.
 
 import { GameSession } from './game-session.js';
 import { stageFromQuery } from './shots.js';
 
 const canvas = document.getElementById('quarry-canvas');
 const session = new GameSession(canvas);
+session.hud.onRestart = () => session.startRun();
 
-// A debug handle for the screenshot pass; the game never depends on it.
 window.__quarry = session;
 
-const shot = stageFromQuery(session);
-if (shot) {
-  console.info(`[rising-quarry] staged shot: ${shot}`);
+const staged = stageFromQuery(session);
+if (staged) {
+  console.info(`[rising-quarry] staged shot: ${staged}`);
 } else {
   window.__shotReady = true;
 }

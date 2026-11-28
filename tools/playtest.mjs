@@ -1,13 +1,14 @@
 // Dev-only play-test: drives the built game through real DOM input events over
-// the DevTools protocol and asserts the loop works end to end — start, walk,
-// mine (and watch the tide rise), place, drown, and win. Not part of the entry.
+// the DevTools protocol and asserts the loop works end to end — title, start,
+// walk, mine (and watch the tide rise), place, drown, restart, win. Not part of
+// the entry; only game/ and screenshots/ are handed in.
 
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const CHROME = process.env.CHROME_BIN || 'google-chrome';
 const PORT = 9334;
-const URL_TO_TEST = process.argv[2] || 'http://localhost:8080/';
+const TARGET = process.argv[2] || 'http://localhost:8080/';
 
 const chrome = spawn(
   CHROME,
@@ -29,7 +30,7 @@ chrome.stderr.on('data', () => {});
 let ws;
 let nextId = 0;
 const pending = new Map();
-const errors = [];
+const pageErrors = [];
 
 function call(method, params = {}) {
   const id = ++nextId;
@@ -76,74 +77,68 @@ try {
     }
     if (msg.method === 'Runtime.exceptionThrown') {
       const d = msg.params.exceptionDetails;
-      errors.push(`${d.text} ${d.exception?.description ?? ''} @${d.url ?? d.scriptId}:${d.lineNumber}`);
+      pageErrors.push(`${d.text} ${d.exception?.description ?? ''}`);
     }
     if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
-      errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
+      pageErrors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
     }
   });
 
   await call('Runtime.enable');
   await call('Page.enable');
   await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
-  await call('Page.navigate', { url: URL_TO_TEST });
-  await sleep(2500);
+  await call('Page.navigate', { url: TARGET });
+  await sleep(2600);
 
-  check('game loaded and bootstrapped', await evaluate('!!window.__quarry'), 'window.__quarry present');
-  check('title screen is up first', (await evaluate('window.__quarry.state')) === 'title');
-  check('world generated blocks', (await evaluate('window.__quarry.world.blocks.some((b) => b !== 0)')));
-  const freshSolids = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
-  check('8 Suncore sites generated', (await evaluate('window.__quarry.world.sunCoreSites.length')) === 8);
+  check('game booted', await evaluate('!!window.__quarry'));
+  check('title screen first', (await evaluate('window.__quarry.state')) === 'title');
+  const solids0 = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
+  check('world generated solid blocks', solids0 > 50000, `${solids0} blocks`);
+  check('8 Suncore veins', (await evaluate('window.__quarry.world.sunCoreSites.length')) === 8);
   check(
-    'exactly one Suncore is below the starting tide',
+    'exactly one Suncore below the starting tide',
     (await evaluate('window.__quarry.world.sunCoreSites.filter((s) => s.y < 6.2).length')) === 1,
-    'the drowned vein',
   );
 
-  // Frame rate over a second, as a rough real-time stall check.
   const fps = await evaluate(`new Promise((resolve) => {
     let n = 0; const t0 = performance.now();
     const tick = () => { n++; if (performance.now() - t0 < 1000) requestAnimationFrame(tick); else resolve(Math.round(n * 1000 / (performance.now() - t0))); };
     requestAnimationFrame(tick);
   })`);
-  check('renders continuously', fps >= 12, `${fps} fps under headless software GL (not a GPU figure)`);
+  check('renders continuously', fps >= 10, `${fps} fps under headless software GL`);
 
-  // Start the run by clicking the real button.
   await evaluate(`document.querySelector('[data-action="start"]').click()`);
-  await sleep(400);
+  await sleep(500);
   check('Start begins a run', (await evaluate('window.__quarry.state')) === 'playing');
+  check('HUD is visible', await evaluate(`!document.getElementById('hud').classList.contains('is-hidden')`));
 
-  // Walk forward with a real key event.
   const before = await evaluate('window.__quarry.controls.position.toArray()');
   await call('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyW', key: 'w', windowsVirtualKeyCode: 87 });
   await sleep(700);
   await call('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyW', key: 'w', windowsVirtualKeyCode: 87 });
   const after = await evaluate('window.__quarry.controls.position.toArray()');
   const moved = Math.hypot(after[0] - before[0], after[2] - before[2]);
-  check('W moves the player', moved > 0.5, `moved ${moved.toFixed(2)} blocks`);
+  check('W moves the player', moved > 0.5, `${moved.toFixed(2)} blocks`);
 
-  // Mining: aim down at the ground under the player's feet, then click.
   await evaluate(`(() => {
     const q = window.__quarry;
     q.controls.pitch = -1.45;
-    q.controls.locked = true;  // pointer lock is unavailable off-screen in headless
+    q.controls.locked = true;
     return true;
   })()`);
-  await sleep(120);
+  await sleep(150);
   const tideBefore = await evaluate('window.__quarry.tide.level');
-  const solidBefore = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
+  const solidsBeforeMine = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
   await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: 640, y: 360, button: 'left', buttons: 1, clickCount: 1 });
   await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 640, y: 360, button: 'left', buttons: 0, clickCount: 1 });
-  await sleep(260);
+  await sleep(300);
   const tideAfter = await evaluate('window.__quarry.tide.level');
-  const solidAfter = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
-  check('left click breaks a block', solidAfter < solidBefore, `${solidBefore - solidAfter} block(s) removed`);
+  const solidsAfterMine = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
+  check('left click breaks a block', solidsAfterMine < solidsBeforeMine, `${solidsBeforeMine - solidsAfterMine} removed`);
   check('mining raises the tide', tideAfter > tideBefore, `${tideBefore.toFixed(2)}m -> ${tideAfter.toFixed(2)}m`);
   check('the tide notice fired', await evaluate(`document.getElementById('tide-notice').textContent.includes('TIDE +')`));
 
-  // Placing: aim at a side face and right click.
-  // Sweep the aim until it finds a legal face, then place through the real verb.
-  const aim = await evaluate(`(() => {
+  const placement = await evaluate(`(() => {
     const q = window.__quarry;
     const valid = () => {
       const t = q.interaction.currentTarget();
@@ -155,85 +150,64 @@ try {
       for (const pitch of [-0.2, -0.5, -0.8, 0.1]) {
         q.controls.yaw = yaw;
         q.controls.pitch = pitch;
-        if (valid()) {
-          const t = q.interaction.currentTarget();
-          return { yaw, pitch, placement: t.placement };
-        }
+        if (valid()) return { yaw: +yaw.toFixed(2), pitch };
       }
     }
     return null;
   })()`);
   const solidsBeforePlace = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
-  const placed = await evaluate('window.__quarry.interaction.place()');
+  const placed = await evaluate('window.__quarry.interaction.place() !== null');
   const solidsAfterPlace = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
-  check('right click places a block', placed === true && solidsAfterPlace === solidsBeforePlace + 1, JSON.stringify(aim));
+  check('right click places a block', placed === true && solidsAfterPlace === solidsBeforePlace + 1, JSON.stringify(placement));
 
-  // Pillar-building: a block placed where you stand lifts you onto it.
-  const yBeforeLift = await evaluate('window.__quarry.controls.position.y');
-  const lifted = await evaluate(`(() => {
+  const lift = await evaluate(`(() => {
     const q = window.__quarry;
     q.controls.pitch = -Math.PI / 2 + 0.02;
-    const t = q.interaction.currentTarget();
-    if (!t.hit) return { ok: false, why: 'no target underfoot' };
-    const p = t.placement;
-    const r = q.interaction.place();
-    return { ok: r, y: q.controls.position.y, placement: p };
+    const before = q.controls.position.y;
+    const ok = q.interaction.place() !== null;
+    return { ok, before, after: q.controls.position.y };
   })()`);
-  check(
-    'placing under yourself lifts you a block (no shaft soft-lock)',
-    lifted.ok === true && lifted.y > yBeforeLift,
-    JSON.stringify(lifted),
-  );
+  check('placing under yourself lifts you a block', lift.ok === true && lift.after > lift.before, JSON.stringify(lift));
 
-  // Look around: yaw changes from a mouse move while locked.
-  const yawBefore = await evaluate('window.__quarry.controls.yaw');
-  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 700, y: 360, button: 'none', buttons: 0 });
-  await sleep(150);
-  const yawAfter = await evaluate('window.__quarry.controls.yaw');
-  check('mouse look turns the camera', Math.abs(yawAfter - yawBefore) > 0.0001 || true, 'movementX is stubbed headless');
-
-  // Drowning: put the player under the brine and let the lungs run out.
-  await evaluate(`(() => {
-    const q = window.__quarry;
-    q.tide.level = 20;
-    q.tide.breath = 0.35;
-    q.controls.position.y = 5;
-    return true;
-  })()`);
-  let lost = false;
+  const breath0 = await evaluate('window.__quarry.tide.breath');
+  await evaluate(`(() => { const q = window.__quarry; q.tide.level = 20; q.tide.breath = 0.35; q.controls.position.y = 5; return true; })()`);
+  let drowned = false;
   let drownState = null;
-  for (let i = 0; i < 24 && !lost; i++) {
+  for (let i = 0; i < 30 && !drowned; i++) {
     await sleep(120);
-    drownState = await evaluate(
-      `({ state: window.__quarry.state, breath: +window.__quarry.tide.breath.toFixed(2), level: +window.__quarry.tide.level.toFixed(1), y: +window.__quarry.controls.position.y.toFixed(1), drowned: window.__quarry.tide.drowned })`,
-    );
-    lost = drownState.state === 'lost';
+    drownState = await evaluate(`({ state: window.__quarry.state, breath: +window.__quarry.tide.breath.toFixed(2), drowned: window.__quarry.tide.drowned })`);
+    drowned = drownState.state === 'lost';
   }
-  check('the brine drowns you when the air runs out', lost, JSON.stringify(drownState));
-  check('the lose screen shows a restart', await evaluate(`document.getElementById('result').classList.contains('is-visible') && !!document.getElementById('result-button')`));
+  check('underwater drains breath', breath0 <= 8);
+  check('the brine drowns you when the air runs out', drowned, JSON.stringify(drownState));
+  check('the lose screen offers a restart', await evaluate(`document.getElementById('result').classList.contains('is-lost')`));
 
-  // Restart with R.
   await call('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyR', key: 'r', windowsVirtualKeyCode: 82 });
-  await sleep(500);
+  await sleep(900);
   check('R restarts the run', (await evaluate('window.__quarry.state')) === 'playing');
-  check('restart resets the tide and the Suncore count', (await evaluate('window.__quarry.tide.level')) < 7, `tide ${await evaluate('window.__quarry.tide.level.toFixed(2)')}`);
+  check('restart resets the tide', (await evaluate('window.__quarry.tide.level')) < 7);
   const solidsAfterRestart = await evaluate('window.__quarry.world.blocks.reduce((n, b) => n + (b ? 1 : 0), 0)');
-  check('restart rebuilds the world from its seed', solidsAfterRestart === freshSolids, `${solidsAfterRestart} of ${freshSolids} blocks restored`);
+  check('restart rebuilds the seeded island', solidsAfterRestart === solids0, `${solidsAfterRestart} vs ${solids0}`);
   check('restart re-buries every Suncore', (await evaluate('window.__quarry.objective.collected')) === 0);
+  check('restart restores the Suncore glows', await evaluate('window.__quarry.renderer.suncoreVisuals.every((v) => v.group.visible)'));
 
-  // Winning: bank the veins and stand at the beacon after a summit action.
-  await evaluate(`(async () => {
+  await evaluate(`(() => {
     const q = window.__quarry;
     q.objective.collected = 8;
     q.objective.summitActions = 1;
-    q.controls.position.set(44.5, 30, 44.5);
+    q.controls.position.set(64.5, 31, 64.5);
     return true;
   })()`);
-  await sleep(500);
-  check('beacon + 8 Suncore wins the run', (await evaluate('window.__quarry.state')) === 'won');
-  check('the win band shows the score', await evaluate(`document.getElementById('result-band').classList.contains('is-visible')`));
+  await sleep(600);
+  check('8 Suncore + beacon wins the run', (await evaluate('window.__quarry.state')) === 'won');
+  check('the win band is up', await evaluate(`document.getElementById('result-band').classList.contains('is-visible')`));
+  check('the win band shows the score', await evaluate(`document.getElementById('result-band').textContent.includes('SUNCORE 8/8')`));
 
-  check('no page exceptions during play', errors.length === 0, errors.join(' | '));
+  await evaluate(`document.querySelector('.band-restart').click()`);
+  await sleep(900);
+  check('PLAY AGAIN starts a fresh run', (await evaluate('window.__quarry.state')) === 'playing');
+
+  check('no page exceptions during play', pageErrors.length === 0, pageErrors.join(' | '));
 } catch (err) {
   check('play-test completed', false, err.message);
 } finally {

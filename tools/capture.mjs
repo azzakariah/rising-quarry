@@ -1,19 +1,25 @@
-// Dev-only screenshot/console probe: drives headless Chrome over the DevTools
-// protocol so a staged scene can be captured exactly as a browser draws it, and
-// any console error or page exception is reported instead of silently lost.
-// Not part of the entry: only game/ and screenshots/ are handed in.
+// Dev-only screenshot probe: launches headless Chrome, waits for a staged scene
+// to say it is ready, captures one JPEG at 1280x720, and reports every console
+// error or page exception instead of swallowing it. Only game/ and screenshots/
+// are handed in; this file is not part of the entry.
+//
+//   node tools/capture.mjs <url> <out.jpg> [readyExpression]
+//
+// Env: CHROME_BIN, SHOT_W, SHOT_H, EXTRA_CHROME_ARGS.
 
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { setTimeout as wait } from 'node:timers/promises';
 
 const CHROME = process.env.CHROME_BIN || 'google-chrome';
 const PORT = 9333;
 const WIDTH = Number(process.env.SHOT_W || 1280);
 const HEIGHT = Number(process.env.SHOT_H || 720);
+const [url, out, readyExpression = 'window.__shotReady === true'] = process.argv.slice(2);
 
-function launch() {
-  const args = [
+const browser = spawn(
+  CHROME,
+  [
     '--headless=new',
     '--no-sandbox',
     '--disable-gpu',
@@ -25,120 +31,101 @@ function launch() {
     `--window-size=${WIDTH},${HEIGHT}`,
     ...(process.env.EXTRA_CHROME_ARGS ? process.env.EXTRA_CHROME_ARGS.split(' ') : []),
     'about:blank',
-  ];
-  const proc = spawn(CHROME, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  proc.stderr.on('data', () => {});
-  return proc;
-}
+  ],
+  { stdio: ['ignore', 'pipe', 'pipe'] },
+);
+browser.stderr.on('data', () => {});
 
-async function targetInfo() {
-  for (let i = 0; i < 60; i++) {
+async function findPage() {
+  for (let attempt = 0; attempt < 80; attempt++) {
     try {
-      const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
-      const list = await res.json();
-      const page = list.find((t) => t.type === 'page');
+      const targets = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+      const page = targets.find((target) => target.type === 'page');
       if (page) return page;
     } catch {
-      /* not up yet */
+      /* Chrome is still starting */
     }
-    await sleep(200);
+    await wait(200);
   }
-  throw new Error('Chrome debugging endpoint never came up');
+  throw new Error('Chrome never exposed its debugging page');
 }
 
-function connect(url) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
-    const pending = new Map();
-    const events = [];
-    let nextId = 0;
-    ws.addEventListener('open', () => resolve({ ws, pending, events, call, on }));
-    ws.addEventListener('error', (err) => reject(err));
-    ws.addEventListener('message', (event) => {
-      const msg = JSON.parse(event.data);
-      if (msg.id && pending.has(msg.id)) {
-        const { resolve: ok, reject: bad } = pending.get(msg.id);
-        pending.delete(msg.id);
-        if (msg.error) bad(new Error(msg.error.message));
-        else ok(msg.result);
-        return;
-      }
-      if (msg.method) events.push(msg);
-    });
-    function call(method, params = {}) {
-      const id = ++nextId;
-      ws.send(JSON.stringify({ id, method, params }));
-      return new Promise((ok, bad) => pending.set(id, { resolve: ok, reject: bad }));
-    }
-    function on(handler) {
-      events.push(handler);
-    }
-  });
+let socket;
+let sequence = 0;
+const waiting = new Map();
+const problems = [];
+
+function send(method, params = {}) {
+  const id = ++sequence;
+  socket.send(JSON.stringify({ id, method, params }));
+  return new Promise((resolve, reject) => waiting.set(id, { resolve, reject }));
 }
 
-const url = process.argv[2];
-const out = process.argv[3];
-const readyExpr = process.argv[4] || 'window.__shotReady === true';
+async function evaluate(expression) {
+  const result = await send('Runtime.evaluate', { expression, returnByValue: true });
+  return result.result?.value;
+}
 
-const chrome = launch();
-let client;
 try {
-  const page = await targetInfo();
-  client = await connect(page.webSocketDebuggerUrl);
-  const { call, ws } = client;
-
-  const problems = [];
-  ws.addEventListener('message', (event) => {
-    const msg = JSON.parse(event.data);
-    if (msg.method === 'Runtime.consoleAPICalled') {
-      const type = msg.params.type;
-      const text = msg.params.args.map((a) => a.value ?? a.description ?? a.type).join(' ');
-      if (type === 'error') problems.push(`console.error: ${text}`);
-      else console.log(`  [${type}] ${text}`);
+  const page = await findPage();
+  socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve);
+    socket.addEventListener('error', reject);
+  });
+  socket.addEventListener('message', (event) => {
+    const message = JSON.parse(event.data);
+    if (message.id && waiting.has(message.id)) {
+      const { resolve, reject } = waiting.get(message.id);
+      waiting.delete(message.id);
+      if (message.error) reject(new Error(message.error.message));
+      else resolve(message.result);
+      return;
     }
-    if (msg.method === 'Runtime.exceptionThrown') {
-      const d = msg.params.exceptionDetails;
-      problems.push(`exception: ${d.text} ${d.exception?.description ?? ''}`);
+    if (message.method === 'Runtime.consoleAPICalled') {
+      const text = message.params.args.map((arg) => arg.value ?? arg.description ?? arg.type).join(' ');
+      if (message.params.type === 'error') problems.push(`console.error: ${text}`);
+      else console.log(`  [${message.params.type}] ${text}`);
     }
-    if (msg.method === 'Log.entryAdded') {
-      const e = msg.params.entry;
-      if (e.level === 'error') problems.push(`log: ${e.text} ${e.url ?? ''}`);
+    if (message.method === 'Runtime.exceptionThrown') {
+      const detail = message.params.exceptionDetails;
+      problems.push(`exception: ${detail.text} ${detail.exception?.description ?? ''}`);
+    }
+    if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
+      problems.push(`log: ${message.params.entry.text}`);
     }
   });
 
-  await call('Runtime.enable');
-  await call('Log.enable');
-  await call('Page.enable');
-  await call('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+  await send('Runtime.enable');
+  await send('Log.enable');
+  await send('Page.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+  await send('Page.navigate', { url });
 
-  await call('Page.navigate', { url });
   let ready = false;
-  for (let i = 0; i < 70; i++) {
-    await sleep(150);
-    const res = await call('Runtime.evaluate', { expression: readyExpr, returnByValue: true });
-    if (res.result?.value === true) {
-      ready = true;
-      break;
-    }
+  for (let attempt = 0; attempt < 80 && !ready; attempt++) {
+    await wait(150);
+    ready = (await evaluate(readyExpression)) === true;
   }
-  await sleep(350);
-  const shot = await call('Page.captureScreenshot', { format: 'jpeg', quality: 82, captureBeyondViewport: false });
-  const dir = out.replace(/\/[^/]+$/, '');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(out, Buffer.from(shot.data, 'base64'));
-  console.log(`ready=${ready} wrote ${out} (${Buffer.from(shot.data, 'base64').length} bytes)`);
-  if (problems.length) {
+  await wait(400);
+  const shot = await send('Page.captureScreenshot', { format: 'jpeg', quality: 82, captureBeyondViewport: false });
+  const bytes = Buffer.from(shot.data, 'base64');
+  mkdirSync(out.replace(/\/[^/]+$/, ''), { recursive: true });
+  writeFileSync(out, bytes);
+  console.log(`ready=${ready} wrote ${out} (${bytes.length} bytes)`);
+
+  if (problems.length > 0) {
     console.log('PROBLEMS:');
-    for (const p of problems) console.log(`  - ${p}`);
+    for (const problem of problems) console.log(`  - ${problem}`);
   } else {
     console.log('no console errors');
   }
-} catch (err) {
-  console.error('capture failed:', err.message);
+} catch (error) {
+  console.error(`capture failed: ${error.message}`);
   process.exitCode = 1;
 } finally {
   try {
-    client?.ws.close();
+    socket?.close();
   } catch {}
-  chrome.kill('SIGKILL');
+  browser.kill('SIGKILL');
 }

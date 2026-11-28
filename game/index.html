@@ -8,77 +8,73 @@
 <link rel="stylesheet" href="./src/style.css">
 </head>
 <body>
-<canvas id="quarry-canvas" aria-label="The Rising Quarry: a voxel island at dusk where every block you mine raises the brine"></canvas>
-
-<div id="brine-tint"></div>
+<canvas id="quarry-canvas" aria-label="The Rising Quarry: a dusk voxel island where every block you mine raises the brine"></canvas>
+<div id="vignette"></div>
 
 <div id="hud">
   <div class="hud-top">
-    <div id="hud-suncore" class="hud-card hud-suncore">
-      <span class="hud-icon" aria-hidden="true">◆</span>
-      <span class="hud-value">SUNCORE 0/8</span>
+    <div class="hud-card hud-suncore">
+      <span class="hud-diamond" aria-hidden="true">◆</span>
+      <span class="hud-label">SUNCORE</span>
+      <span id="hud-suncore-value" class="hud-value">0/8</span>
     </div>
-    <div id="hud-tide" class="hud-card hud-tide">
-      <span class="hud-arrow" id="hud-tide-arrow">▲</span>
-      <span class="hud-value">TIDE 6.2m</span>
-      <div class="hud-pressure"><i></i></div>
+    <div class="hud-card hud-tide">
+      <span class="hud-label">TIDE</span>
+      <span id="hud-tide-value" class="hud-value">5.4m</span>
+      <span id="hud-tide-arrow" class="hud-arrow" aria-hidden="true">▲</span>
     </div>
   </div>
 
   <div class="hud-bottom">
-    <div class="hud-readout">
-      <span id="hud-score">SCORE 0</span>
-      <span id="hud-altitude">ALT 8.0m</span>
-      <span id="hud-clock">0:00</span>
-    </div>
+    <span id="hud-score">SCORE 0</span>
+    <span id="hud-altitude">ALT 14.0m</span>
+    <span id="hud-clock">0:00</span>
   </div>
 
-  <div id="hud-beacon" class="hud-beacon is-empty"></div>
-  <div id="tide-notice" class="tide-notice"></div>
-  <div id="banner" class="banner"></div>
+  <div id="tide-notice"></div>
+  <div id="banner"></div>
 
-  <div id="breath" class="breath">
-    <div class="breath-label">AIR</div>
-    <div class="breath-track"><div id="breath-fill" class="breath-fill"></div></div>
+  <div id="breath">
+    <span class="breath-label">AIR</span>
+    <span class="breath-track"><i id="breath-fill"></i></span>
   </div>
 
-  <div id="crosshair" class="crosshair"></div>
-  <div id="photo-tag" class="photo-tag">PHOTO MODE · WASD pan · wheel zoom · P to exit</div>
-  <div id="hint" class="hint">WASD move · Space jump · click mine · right-click place</div>
+  <div id="crosshair" aria-hidden="true"></div>
+  <div id="photo-tag">PHOTO MODE · drag to orbit · wheel to zoom · P to leave</div>
 </div>
 
-<div id="title-screen" class="screen">
+<div id="title-screen">
   <div class="title-inner">
-    <div class="title-kicker">A VOXEL ISLAND AT DUSK</div>
+    <p class="title-kicker">A VOXEL ISLAND AT DUSK</p>
     <h1>The Rising Quarry</h1>
     <p class="title-twist">Every block you mine raises the tide.</p>
     <p class="title-body">
-      Eight Suncore veins are buried in the terraces. One is sunk beneath the brine.
-      Dig them out, build upward before the water takes the lowlands, and climb to the
-      beacon on the mesa. Flat bases drown. Routes upward survive.
+      Eight Suncore veins are buried in the terraces; one is sunk beneath the brine.
+      Dig them out, build your way upward, and reach the beacon on the mesa before
+      the water takes the lowlands. Flat bases drown. Routes upward live.
     </p>
     <div class="title-controls">
       <span><b>WASD</b> move</span>
-      <span><b>Space</b> jump</span>
+      <span><b>Space</b> jump / swim</span>
       <span><b>Left click</b> mine</span>
       <span><b>Right click</b> place</span>
       <span><b>P</b> photo mode</span>
       <span><b>R</b> restart</span>
-      <span><b>Esc</b> release mouse</span>
+      <span><b>Esc</b> free the mouse</span>
     </div>
     <button class="start-button" type="button" data-action="start">START THE DESCENT</button>
-    <p class="title-foot">The tide touches you and your lungs give out. That is the only way to lose.</p>
+    <p class="title-foot">Drowning is the only death. The tide is the only clock.</p>
   </div>
 </div>
 
-<div id="result" class="result">
-  <div id="result-panel" class="result-panel">
+<div id="result">
+  <div id="result-band"></div>
+  <div id="result-panel">
     <h2 id="result-title">THE BRINE TOOK YOU</h2>
-    <p id="result-reason" class="result-reason"></p>
-    <div id="result-stats" class="result-stats"></div>
-    <button id="result-button" class="start-button" type="button">RESTART (R)</button>
+    <p id="result-reason"></p>
+    <div id="result-stats"></div>
+    <button class="start-button" type="button" data-action="restart">RESTART (R)</button>
   </div>
-  <div id="result-band" class="result-band"></div>
 </div>
 
 <script type="module" src="./src/main.js"></script>

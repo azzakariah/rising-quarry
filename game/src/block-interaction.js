@@ -1,111 +1,151 @@
-// The verbs. Left-click breaks the block you are looking at, right-click sets
-// one down against its face, and both answer the same frame with particles, a
-// sound and — for breaking — a visible lift of the sea.
+// Mining and placing: a voxel raycast to whatever the crosshair is on, a solid
+// translucent cube showing where the next block would land, break particles,
+// and the two verbs' consequences handed to the session (the tide for mining,
+// the aim for placing).
 
-import { BLOCKS, BLOCK_STYLE, PLAYER, BEACON } from './config.js';
+import * as THREE from '../vendor/three.module.min.js';
+import { PLAYER, BLOCK, BLOCK_COLORS, BEACON } from './config.js';
 
-/** What the player is pointing at, and the empty cell on the near side of it. */
-export function resolveTargetedBlock(world, origin, direction, maxDistance) {
-  const hit = world.raycast(origin, direction, maxDistance);
-  if (!hit) return { hit: null, placement: null };
-  const placement = {
-    x: hit.x + (hit.normal ? hit.normal.x : 0),
-    y: hit.y + (hit.normal ? hit.normal.y : 1),
-    z: hit.z + (hit.normal ? hit.normal.z : 0),
-  };
-  return { hit, placement };
+/**
+ * Walk a voxel grid with the Amanatides & Woo DDA and return the first solid
+ * block along the ray plus the empty cell in front of it (where a block would
+ * be placed), or nulls when the ray reaches nothing.
+ */
+export function resolveTargetedBlock(world, origin, direction, reach) {
+  let x = Math.floor(origin.x);
+  let y = Math.floor(origin.y);
+  let z = Math.floor(origin.z);
+  const dir = direction.clone().normalize();
+  const stepX = dir.x > 0 ? 1 : -1;
+  const stepY = dir.y > 0 ? 1 : -1;
+  const stepZ = dir.z > 0 ? 1 : -1;
+  const tDeltaX = Math.abs(1 / dir.x);
+  const tDeltaY = Math.abs(1 / dir.y);
+  const tDeltaZ = Math.abs(1 / dir.z);
+  let tMaxX = dir.x === 0 ? Infinity : ((dir.x > 0 ? x + 1 - origin.x : origin.x - x) / Math.abs(dir.x));
+  let tMaxY = dir.y === 0 ? Infinity : ((dir.y > 0 ? y + 1 - origin.y : origin.y - y) / Math.abs(dir.y));
+  let tMaxZ = dir.z === 0 ? Infinity : ((dir.z > 0 ? z + 1 - origin.z : origin.z - z) / Math.abs(dir.z));
+
+  let normal = null;
+  for (let i = 0; i < 160; i++) {
+    if (world.isSolid(x, y, z)) {
+      return {
+        hit: { x, y, z },
+        normal,
+        placement: normal ? { x: x + normal[0], y: y + normal[1], z: z + normal[2] } : null,
+      };
+    }
+    if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+      if (tMaxX > reach) break;
+      x += stepX;
+      normal = [-stepX, 0, 0];
+      tMaxX += tDeltaX;
+    } else if (tMaxY < tMaxZ) {
+      if (tMaxY > reach) break;
+      y += stepY;
+      normal = [0, -stepY, 0];
+      tMaxY += tDeltaY;
+    } else {
+      if (tMaxZ > reach) break;
+      z += stepZ;
+      normal = [0, 0, -stepZ];
+      tMaxZ += tDeltaZ;
+    }
+  }
+  return { hit: null, normal: null, placement: null };
 }
 
+/** The two verbs, their feedback, and the aiming cube. */
 export class BlockInteraction {
-  constructor(context) {
-    this.ctx = context; // { world, renderer, tide, controls, audio, hud, objective }
-    this.placeKind = BLOCKS.SLATE;
-    this.cooldown = 0;
-    this.lastActionAt = 0;
+  constructor(world, renderer, session) {
+    this.world = world;
+    this.renderer = renderer;
+    this.session = session;
+    this.controls = session.controls;
+    this.lastMinedKind = BLOCK.CAUSEWAY;
+    this.aimTarget = { hit: null, normal: null, placement: null };
+
+    const geometry = new THREE.BoxGeometry(0.98, 0.98, 0.98);
+    const material = new THREE.MeshBasicMaterial({
+      color: 0xa9fff0,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.cube = new THREE.Mesh(geometry, material);
+    this.cube.visible = false;
+    this.cube.renderOrder = 5;
+    renderer.scene.add(this.cube);
   }
 
-  reset() {
-    this.placeKind = BLOCKS.SLATE;
-    this.cooldown = 0;
+  eyePosition() {
+    return new THREE.Vector3(this.controls.position.x, this.controls.position.y + PLAYER.eye, this.controls.position.z);
   }
 
   currentTarget() {
-    const { world, controls } = this.ctx;
-    const origin = controls.eyePosition();
-    const direction = controls.computeLook().clone().normalize();
-    return resolveTargetedBlock(world, origin, direction, PLAYER.reach);
+    return resolveTargetedBlock(this.world, this.eyePosition(), this.controls.direction(), PLAYER.reach);
   }
 
-  updatePreview() {
-    const { renderer } = this.ctx;
-    const { placement } = this.currentTarget();
-    if (!placement) {
-      renderer.setPlacementPreview(null);
+  /** Keep the placement cube on the cell the crosshair is aimed at. */
+  update() {
+    if (this.session.state !== 'playing') {
+      this.cube.visible = false;
       return;
     }
-    const { world, controls } = this.ctx;
-    const solid = world.isSolid(placement.x, placement.y, placement.z);
-    const insidePlayer = controls.blocksPlayer(placement.x, placement.y, placement.z);
-    renderer.setPlacementPreview(solid || insidePlayer ? null : placement);
+    const target = this.currentTarget();
+    this.aimTarget = target;
+    const p = target.placement;
+    this.cube.visible = !!p && !this.world.isSolid(p.x, p.y, p.z);
+    if (this.cube.visible) this.cube.position.set(p.x + 0.5, p.y + 0.5, p.z + 0.5);
   }
 
-  /** Break the targeted block. Returns the block that came out, or null. */
+  /** Break the targeted block. Returns the broken cell, or null. */
   mine() {
-    if (this.cooldown > 0) return null;
-    const { world, renderer, tide, audio, hud, objective } = this.ctx;
-    const { hit } = this.currentTarget();
-    if (!hit) return null;
-    this.cooldown = 0.11;
-    this.lastActionAt = performance.now();
+    const target = this.currentTarget();
+    if (!target.hit) return null;
+    const { x, y, z } = target.hit;
+    const kind = this.world.get(x, y, z);
+    if (kind === BLOCK.AIR) return null;
 
-    const kind = hit.kind;
-    world.set(hit.x, hit.y, hit.z, BLOCKS.AIR);
-    this.placeKind = kind;
-
-    const style = BLOCK_STYLE[kind] || BLOCK_STYLE[BLOCKS.SLATE];
-    renderer.burstBlock(hit.x, hit.y, hit.z, style.color);
-    audio.playBlockBreakCue(kind === BLOCKS.SUNCORE);
-
-    if (kind === BLOCKS.SUNCORE) {
-      objective.collectSuncoreAt(hit);
-      return kind;
-    }
-
-    // Mining is progress AND cost: the brine gains a little sea, right now.
-    const gain = tide.liftFromMine();
-    hud.notifyTideLift(gain);
-    // And the nearest shore visibly spills over the closest ledge.
-    tide.spillNearestShore({ x: hit.x, y: hit.y, z: hit.z });
-
-    if (hit.y >= BEACON.summitHeight) objective.noteSummitAction('break');
-    return kind;
+    this.world.set(x, y, z, BLOCK.AIR);
+    this.renderer.rebuildAt(x, y, z);
+    const hex = BLOCK_COLORS[kind] ?? 0xd8a45a;
+    this.renderer.effects.burst(x + 0.5, y + 0.5, z + 0.5, hex, 18, 3.4);
+    if (kind !== BLOCK.SUNCORE) this.lastMinedKind = kind;
+    this.session.onBlockMined({ x, y, z, kind });
+    return target.hit;
   }
 
-  /** Set a block down against the targeted face. Returns true when it stuck. */
+  /** Place the last-mined kind on the aimed face. Returns the placed cell, or null. */
   place() {
-    if (this.cooldown > 0) return false;
-    const { world, renderer, controls, audio, hud, objective } = this.ctx;
-    const { placement } = this.currentTarget();
-    if (!placement) return false;
-    if (!world.inBounds(placement.x, placement.y, placement.z)) return false;
-    if (world.isSolid(placement.x, placement.y, placement.z)) return false;
+    const target = this.currentTarget();
+    if (!target.placement) return null;
+    const p = target.placement;
+    if (!this.world.inBounds(p.x, p.y, p.z) || this.world.isSolid(p.x, p.y, p.z)) return null;
 
-    // A block where the player already stands is still legal: they step up onto
-    // it. Without this, a shaft dug straight down is a place you can never leave.
-    const underfoot = controls.blocksPlayer(placement.x, placement.y, placement.z);
-    if (underfoot && !controls.canLiftOntoBlock(placement.x, placement.y, placement.z)) return false;
+    const kind = this.lastMinedKind === BLOCK.SUNCORE ? BLOCK.CAUSEWAY : this.lastMinedKind;
+    // A block placed in the cell the feet occupy is legal: it lifts the player
+    // onto it, so a shaft never soft-locks you at the bottom.
+    const overlaps = this.controls.blocksPlayer(p.x, p.y, p.z);
+    const liftsPlayer =
+      overlaps && p.y >= Math.floor(this.controls.position.y) - 0.01 && p.y <= this.controls.position.y + 0.35;
+    if (overlaps && !liftsPlayer) return null;
 
-    this.cooldown = 0.13;
-    world.set(placement.x, placement.y, placement.z, this.placeKind);
-    if (underfoot) controls.liftOntoBlock(placement.x, placement.y, placement.z);
-    renderer.burstBlock(placement.x, placement.y, placement.z, 0xcfe8ff);
-    audio.playPlaceCue();
-    hud.notifyPlacement(BLOCK_STYLE[this.placeKind]?.name ?? 'stone');
-    if (placement.y >= BEACON.summitHeight) objective.noteSummitAction('place');
-    return true;
+    this.world.set(p.x, p.y, p.z, kind);
+    this.renderer.rebuildAt(p.x, p.y, p.z);
+    this.renderer.effects.burst(p.x + 0.5, p.y + 0.5, p.z + 0.5, BLOCK_COLORS[kind] ?? 0xc4b18a, 8, 1.8);
+    this.session.playBlockPlacedCue();
+    if (liftsPlayer) {
+      this.controls.position.y = p.y + 1;
+      this.controls.velocity.y = 0;
+      this.controls.onGround = true;
+    }
+    this.session.onBlockPlaced({ x: p.x, y: p.y, z: p.z, kind });
+    return p;
   }
 
-  tick(dt) {
-    if (this.cooldown > 0) this.cooldown = Math.max(0, this.cooldown - dt);
+  distanceToBeacon(x, z) {
+    return Math.hypot(x + 0.5 - (BEACON.x + 0.5), z + 0.5 - (BEACON.z + 0.5));
   }
 }
