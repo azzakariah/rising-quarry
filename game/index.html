@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Rising Quarry</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+<canvas id="quarry-canvas" aria-label="The Rising Quarry: a voxel island at dusk where every block you mine raises the brine"></canvas>
+
+<div id="brine-tint"></div>
+
+<div id="hud">
+  <div class="hud-top">
+    <div id="hud-suncore" class="hud-card hud-suncore">
+      <span class="hud-icon" aria-hidden="true">◆</span>
+      <span class="hud-value">SUNCORE 0/8</span>
+    </div>
+    <div id="hud-tide" class="hud-card hud-tide">
+      <span class="hud-arrow" id="hud-tide-arrow">▲</span>
+      <span class="hud-value">TIDE 6.2m</span>
+      <div class="hud-pressure"><i></i></div>
+    </div>
+  </div>
+
+  <div class="hud-bottom">
+    <div class="hud-readout">
+      <span id="hud-score">SCORE 0</span>
+      <span id="hud-altitude">ALT 8.0m</span>
+      <span id="hud-clock">0:00</span>
+    </div>
+  </div>
+
+  <div id="hud-beacon" class="hud-beacon is-empty"></div>
+  <div id="tide-notice" class="tide-notice"></div>
+  <div id="banner" class="banner"></div>
+
+  <div id="breath" class="breath">
+    <div class="breath-label">AIR</div>
+    <div class="breath-track"><div id="breath-fill" class="breath-fill"></div></div>
+  </div>
+
+  <div id="crosshair" class="crosshair"></div>
+  <div id="photo-tag" class="photo-tag">PHOTO MODE · WASD pan · wheel zoom · P to exit</div>
+  <div id="hint" class="hint">WASD move · Space jump · click mine · right-click place</div>
+</div>
+
+<div id="title-screen" class="screen">
+  <div class="title-inner">
+    <div class="title-kicker">A VOXEL ISLAND AT DUSK</div>
+    <h1>The Rising Quarry</h1>
+    <p class="title-twist">Every block you mine raises the tide.</p>
+    <p class="title-body">
+      Eight Suncore veins are buried in the terraces. One is sunk beneath the brine.
+      Dig them out, build upward before the water takes the lowlands, and climb to the
+      beacon on the mesa. Flat bases drown. Routes upward survive.
+    </p>
+    <div class="title-controls">
+      <span><b>WASD</b> move</span>
+      <span><b>Space</b> jump</span>
+      <span><b>Left click</b> mine</span>
+      <span><b>Right click</b> place</span>
+      <span><b>P</b> photo mode</span>
+      <span><b>R</b> restart</span>
+      <span><b>Esc</b> release mouse</span>
+    </div>
+    <button class="start-button" type="button" data-action="start">START THE DESCENT</button>
+    <p class="title-foot">The tide touches you and your lungs give out. That is the only way to lose.</p>
+  </div>
+</div>
+
+<div id="result" class="result">
+  <div id="result-panel" class="result-panel">
+    <h2 id="result-title">THE BRINE TOOK YOU</h2>
+    <p id="result-reason" class="result-reason"></p>
+    <div id="result-stats" class="result-stats"></div>
+    <button id="result-button" class="start-button" type="button">RESTART (R)</button>
+  </div>
+  <div id="result-band" class="result-band"></div>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
